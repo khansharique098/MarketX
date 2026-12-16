@@ -22,10 +22,10 @@ export default function Sidebar() {
       {/* App Logo */}
       <div className="mb-8">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center font-black text-sm text-white">ST</div>
+          <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center font-black text-sm text-white">MX</div>
           <div>
             <h1 className="text-xl font-bold text-slate-800 dark:text-zinc-100 tracking-tight leading-none">
-              Secure<span className="text-blue-600 font-extrabold">Trade</span>
+              Market<span className="text-blue-600 font-extrabold">X</span>
             </h1>
             <span className="text-[10px] text-slate-400 dark:text-zinc-500 font-semibold tracking-wider uppercase">Pro Trading</span>
           </div>
@@ -67,3 +67,4 @@ export default function Sidebar() {
     </div>
   );
 }
+

@@ -1,4 +1,4 @@
-# 📈 SecureTrade: Advanced Trading Platform & AI Bot Architecture
+# 📈 MarketX: Advanced Trading Platform & AI Bot Architecture
 
 ## 🎯 The Ultimate Vision (For 30+ LPA Interview)
 Build a production-ready FinTech application that combines **Algorithmic Trading**, **Artificial Intelligence (Market Prediction)**, and **Bank-Level Cyber Security**. The app will start as a Web App (TradingView style) and scale into a Mobile App (Angel One style) capable of placing real trades.
@@ -89,3 +89,4 @@ Build a production-ready FinTech application that combines **Algorithmic Trading
 ---
 > [!TIP]
 > This schedule is flexible. If a concept takes more time to understand, we will stretch it. The priority is **learning the core logic deeply**, not rushing to finish.
+

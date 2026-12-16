@@ -153,7 +153,29 @@ const activePortfolioQueries = {};
 const activeTradesQueries = {};
 
 // Load & Index Angel One Scrip Master
+    // NSE Holidays 2026 List
+const exchangeHolidays = new Set([
+        "2026-01-15", // Municipal election
+        "2026-01-26", // Republic Day
+        "2026-03-03", // Holi
+        "2026-03-26", // Shri Ram Navami
+        "2026-03-31", // Shri Mahavir Jayanti
+        "2026-04-03", // Good Friday
+        "2026-04-14", // Ambedkar Jayanti
+        "2026-05-01", // Maharashtra Day
+        "2026-05-28", // Bakri Id
+        "2026-06-26", // Muharram
+        "2026-09-14", // Ganesh Chaturthi
+        "2026-10-02", // Gandhi Jayanti
+        "2026-10-20", // Dussehra
+        "2026-11-10", // Diwali-Balipratipada
+        "2026-11-24", // Prakash Gurpurb Sri Guru Nanak Dev
+        "2026-12-25"  // Christmas
+]);
+    
+
 const scripMap = {};
+const listedExpiries = { NIFTY: new Set(), BANKNIFTY: new Set(), SENSEX: new Set() };
 const scripMasterPath = require('path').join(__dirname, 'OpenAPIScripMaster.json');
 
 async function loadAndIndexScripMaster() {
@@ -221,6 +243,7 @@ async function loadAndIndexScripMaster() {
                     const strikeVal = Math.round(parseFloat(s.strike) / 100);
                     const optionType = s.symbol.endsWith('CE') ? 'CE' : 'PE';
                     const key = `${s.name}_${s.expiry}_${strikeVal}_${optionType}`;
+                    listedExpiries[s.name].add(s.expiry);
                     scripMap[key] = {
                         token: s.token,
                         symbol: s.symbol,
@@ -237,27 +260,6 @@ async function loadAndIndexScripMaster() {
     } else {
         console.error("❌ OpenAPIScripMaster.json not found in backend directory!");
     }
-}
-
-// Helper to resolve option contracts with holiday/preponed expiry tolerance (+/- 1-3 days)
-function findScripItem(scripName, scripExpiry, strike, type) {
-    if (!scripName || !scripExpiry || !strike || !type) return null;
-    const directKey = `${scripName}_${scripExpiry}_${strike}_${type}`;
-    if (scripMap[directKey]) return scripMap[directKey];
-
-    // Check holiday shifted expiries (e.g. requested 20OCT2026, but NSE contract is 19OCT2026)
-    const reqDay = parseInt(scripExpiry.substring(0, 2), 10);
-    const reqMonthYear = scripExpiry.substring(2);
-
-    for (const offset of [-1, 1, -2, 2, -3, 3]) {
-        const altDayNum = reqDay + offset;
-        if (altDayNum > 0 && altDayNum <= 31) {
-            const altDay = String(altDayNum).padStart(2, '0');
-            const altKey = `${scripName}_${altDay}${reqMonthYear}_${strike}_${type}`;
-            if (scripMap[altKey]) return scripMap[altKey];
-        }
-    }
-    return null;
 }
 
 // Start download and indexing on startup
@@ -291,7 +293,7 @@ app.use(rateLimit({ max: 1000000 }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.get('/', (req, res) => res.json({ message: "SecureTrade API is running! 📈🔒" }));
+app.get('/', (req, res) => res.json({ message: "MarketX API is running! 📈🔒" }));
 
 const tempOtps = {};
 
@@ -1076,6 +1078,8 @@ app.post('/api/limit-order', authMiddleware, async (req, res) => {
             return res.status(400).json({ error: "Invalid price or quantity." });
         }
 
+        if (!["buy", "sell"].includes(action) || !paperQuote(symbol)) return res.status(400).json({ error: "Unknown or expired instrument." });
+
         // Add to local limit orders list
         const order = localDb.addLimitOrder(userId, symbol, parsedQty, parsedPrice, action);
         console.log(`🎯 [Limit Order Placed] User ${req.user.email} placed ${action.toUpperCase()} limit order for ${symbol} @ ₹${parsedPrice}`);
@@ -1102,6 +1106,7 @@ app.get('/api/limit-orders', authMiddleware, async (req, res) => {
 app.delete('/api/limit-order/:orderId', authMiddleware, async (req, res) => {
     try {
         const { orderId } = req.params;
+        if (processingLimits.has(orderId)) return res.status(409).json({ error: "Order is executing." });
         const success = localDb.cancelLimitOrder(orderId);
         if (!success) return res.status(404).json({ error: "Limit order not found or already processed." });
         res.json({ success: true, message: "Limit order cancelled successfully." });
@@ -1152,110 +1157,28 @@ app.post('/api/admin/support-requests/:requestId/resolve', authMiddleware, admin
 });
 
 // Background Limit Order Execution engine (every 1 second)
+const processingLimits = new Set();
 setInterval(async () => {
-    try {
-        const pendingOrders = localDb.getPendingLimitOrders();
-        if (pendingOrders.length === 0) return;
-
-        for (const order of pendingOrders) {
-            const { id, user_id, symbol, quantity, price: limitPrice, action } = order;
-
-            // Fetch current LTP of this option/index
-            let ltp = 0;
-            const parsed = parseOptionSymbol(symbol);
-            if (parsed) {
-                const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-                const item = scripMap[key];
-                if (item && optionQuotesCache[item.token]) {
-                    ltp = optionQuotesCache[item.token].price || 0;
-                }
-            } else {
-                // It is an index
-                const underlying = symbol === "NIFTY" ? "NIFTY50" : symbol.toUpperCase();
-                if (marketState[underlying]) {
-                    ltp = marketState[underlying].currentPrice || 0;
-                }
-            }
-
-            if (ltp <= 0) continue; // Skip if price not available
-
-            let shouldTrigger = false;
-            if (action === "buy" && ltp <= limitPrice) {
-                shouldTrigger = true;
-            } else if (action === "sell" && ltp >= limitPrice) {
-                shouldTrigger = true;
-            }
-
-            if (shouldTrigger) {
-                console.log(`⚡ [Limit Order Triggered!] Order ${id} for ${symbol} matches LTP ₹${ltp} vs Limit ₹${limitPrice}`);
-                
-                // Set the limit order status to executed
-                localDb.executeLimitOrder(id);
-
-                const userConfig = localDb.getUserConfig(user_id);
-                const currentBalance = userConfig ? userConfig.balance : 100000;
-                const cost = ltp * quantity;
-
-                if (action === "buy") {
-                    if (currentBalance >= cost) {
-                        const newBalance = currentBalance - cost;
-                        const { error: balanceErr } = await supabase.from('users').update({ balance: newBalance }).eq('id', user_id);
-                        if (!balanceErr) {
-                            // Insert trade into Supabase portfolio table
-                            await supabase.from('portfolio').insert([{ user_id, symbol, quantity, average_price: ltp }]);
-                            localDb.updateUserBalance(user_id, newBalance, userConfig ? userConfig.email : "");
-                            const addedTrade = localDb.addTrade(user_id, symbol, quantity, ltp);
-                            
-                            // Update local portfolio cache
-                            if (userPortfolioCache[user_id]) {
-                                userPortfolioCache[user_id].push(addedTrade);
-                            } else {
-                                userPortfolioCache[user_id] = localDb.getPortfolio(user_id);
-                            }
-                            delete userTradesCache[user_id];
-                            
-                            console.log(`✅ [Limit Order Executed] Bought ${quantity} shares of ${symbol} @ ₹${ltp} for user ${user_id}`);
-                        }
-                    } else {
-                        console.warn(`❌ [Limit Order Failed] Insufficient balance for user ${user_id} to buy ${symbol}`);
-                        // Mark order failed
-                        const db = localDb.readDb();
-                        const ord = db.limit_orders.find(o => o.id === id);
-                        if (ord) ord.status = "failed";
-                        localDb.writeDb(db);
-                    }
-                } else {
-                    const portfolio = localDb.getPortfolio(user_id);
-                    const openPos = portfolio.filter(p => p.symbol === symbol && p.status === 'open');
-                    
-                    if (openPos.length > 0) {
-                        const totalOpenQty = openPos.reduce((sum, p) => sum + p.quantity, 0);
-                        const sellQty = Math.min(totalOpenQty, quantity);
-                        
-                        const newBalance = currentBalance + (ltp * sellQty);
-                        const { error: balanceErr } = await supabase.from('users').update({ balance: newBalance }).eq('id', user_id);
-                        if (!balanceErr) {
-                            // Insert trade into Supabase portfolio table
-                            await supabase.from('portfolio').insert([{ user_id, symbol, quantity: -sellQty, average_price: ltp }]);
-                            localDb.updateUserBalance(user_id, newBalance, userConfig ? userConfig.email : "");
-                            const addedTrade = localDb.addTrade(user_id, symbol, -sellQty, ltp);
-                            
-                            // Update local portfolio cache
-                            if (userPortfolioCache[user_id]) {
-                                userPortfolioCache[user_id].push(addedTrade);
-                            } else {
-                                userPortfolioCache[user_id] = localDb.getPortfolio(user_id);
-                            }
-                            delete userTradesCache[user_id];
-                            
-                            console.log(`✅ [Limit Order Executed] Sold ${sellQty} shares of ${symbol} @ ₹${ltp} for user ${user_id}`);
-                        }
-                    }
-                }
-            }
+    for (const order of localDb.getPendingLimitOrders()) {
+        if (processingLimits.has(order.id)) continue;
+        if (checkIsOptionExpired(order.symbol)) {
+            localDb.cancelLimitOrder(order.id);
+            continue;
         }
-    } catch (err) {
-        console.error("Limit order background scanning error:", err.message);
+        const price = paperQuote(order.symbol)?.ltp;
+        const buy = order.action === 'buy';
+        if (!price || (buy ? price > order.price : price < order.price)) continue;
+        processingLimits.add(order.id);
+        try {
+            const execute = buy ? buyPaperOrder : sellPaperOrder;
+            const result = await execute(order.user_id, order, order);
+            if (result.status === 200) localDb.executeLimitOrder(order.id);
+            else if (result.status === 400 || result.status === 403) localDb.cancelLimitOrder(order.id);
+        } catch (err) {
+            console.error("Paper limit order error:", err.message);
+        } finally {
+            processingLimits.delete(order.id);
+        }
     }
 }, 1000);
 
@@ -1323,74 +1246,30 @@ function releaseLock(userId) {
 
 // BUY
 app.post('/api/buy', authMiddleware, async (req, res) => {
-    const userId = req.user.userId;
-    const { symbol, quantity, isAutoTrade } = req.body;
+    const result = await buyPaperOrder(req.user.userId, req.body);
+    res.status(result.status).json(result.body);
+});
+
+async function buyPaperOrder(userId, order, limit) {
+    const { symbol, isAutoTrade } = order;
+    const quantity = Number(order.quantity);
     console.log(`📥 [API BUY] Received: User=${userId}, Symbol=${symbol}, Qty=${quantity}, Auto=${isAutoTrade}`);
     if (localDb.checkUserBlocked(userId)) {
-        return res.status(403).json({ error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." });
+        return { status: 403, body: { error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." } };
     }
-    if (!checkIsMarketOpen()) {
-        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:30 PM IST on weekdays." });
+    if (!Number.isSafeInteger(Number(quantity)) || Number(quantity) <= 0 || checkIsOptionExpired(symbol)) {
+        return { status: 400, body: { error: "Invalid quantity or expired contract." } };
     }
     if (isAutoTrade && localDb.checkUserInvoiceLocked(userId)) {
-        return res.status(403).json({ error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." });
+        return { status: 403, body: { error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." } };
     }
     try {
         await acquireLock(userId);
-        let executionPrice;
-        let fetchedPrice = null;
-        if (checkIsMarketOpen()) {
-            try {
-                fetchedPrice = await getLivePriceForSymbol(symbol, true);
-                if (fetchedPrice && fetchedPrice > 0) {
-                    executionPrice = fetchedPrice;
-                    console.log(`⚡ [API BUY] Live market hours: Using fresh broker price: ₹${executionPrice}`);
-                }
-            } catch (priceErr) {
-                console.error(`❌ [API BUY] Live price fetch failed, attempting cache/client fallback: ${priceErr.message}`);
-            }
-        }
+        const executionPrice = paperQuote(symbol)?.ltp;
+        if (!executionPrice) return { status: 400, body: { error: "No paper quote for this instrument." } };
+        if (limit && (!localDb.getPendingLimitOrders().some(o => o.id === limit.id) ||
+            executionPrice > limit.price)) return { status: 409 };
 
-        if (!executionPrice) {
-            if (req.body.price && !isNaN(Number(req.body.price)) && Number(req.body.price) > 0) {
-                executionPrice = Number(req.body.price);
-                console.log(`⚡ [API BUY] Fallback: Using client-provided price: ₹${executionPrice}`);
-            } else {
-                // Try cache first
-                const parsed = parseOptionSymbol(symbol);
-                if (parsed) {
-                    const dateStr = parsed.expiry.toUpperCase().replace(/\s+/g, '');
-                    const key = `${parsed.scripName}_${dateStr}_${parsed.strike}_${parsed.type}`;
-                    const item = scripMap[key];
-                    if (item && optionQuotesCache[item.token]) {
-                        executionPrice = optionQuotesCache[item.token].price;
-                        console.log(`♻️ [API BUY] Fallback: Using cached real market price: ₹${executionPrice}`);
-                    }
-                }
-                
-                // Only allow Black-Scholes calculation when the market is closed!
-                if (!executionPrice && !checkIsMarketOpen()) {
-                    try {
-                        if (parsed) {
-                            const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-                            const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice || 24500;
-                            const isCall = parsed.type === "CE";
-                            const strike = parseFloat(parsed.strike);
-                            const dte = parseDteFromSymbol(symbol);
-                            const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                            executionPrice = runBlackScholes(spot, strike, dte, isCall, iv);
-                            console.log(`⚠️ [API BUY] Fallback: Computed Black-Scholes price: ₹${executionPrice}`);
-                        }
-                    } catch (calcErr) {
-                        console.error(`❌ Fallback Black-Scholes calculation failed: ${calcErr.message}`);
-                    }
-                }
-            }
-        }
-
-        if (!executionPrice) {
-            return res.status(503).json({ error: "Live market price is currently unavailable and no cache exists. Please try again." });
-        }
 
         const totalCost = quantity * executionPrice;
         
@@ -1399,7 +1278,7 @@ app.post('/api/buy', authMiddleware, async (req, res) => {
         let dbFailed = false;
         
         try {
-            const balancePromise = supabase.from('users').select('balance, email').eq('id', req.user.userId).single();
+            const balancePromise = supabase.from('users').select('balance, email').eq('id', userId).single();
             const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 2000));
             const result = await Promise.race([balancePromise, timeoutPromise]);
             
@@ -1408,7 +1287,7 @@ app.post('/api/buy', authMiddleware, async (req, res) => {
             } else {
                 userData = result.data;
                 balance = userData.balance;
-                localDb.updateUserBalance(req.user.userId, balance, userData.email);
+                localDb.updateUserBalance(userId, balance, userData.email);
             }
         } catch (e) {
             dbFailed = true;
@@ -1416,127 +1295,83 @@ app.post('/api/buy', authMiddleware, async (req, res) => {
         
         if (dbFailed) {
             console.log(`⚠️ Supabase connection failed or timed out. Falling back to local database.`);
-            balance = localDb.getUserBalance(req.user.userId, 200000);
+            balance = localDb.getUserBalance(userId, 200000);
         }
         
-        if (balance < totalCost) return res.status(400).json({ error: "Insufficient Balance!" });
+        if (balance < totalCost) return { status: 400, body: { error: "Insufficient Balance!" } };
         const newBalance = balance - totalCost;
         
         let addedTrade;
         if (!dbFailed) {
             try {
                 const updatePromise = Promise.all([
-                    supabase.from('users').update({ balance: newBalance }).eq('id', req.user.userId),
-                    supabase.from('portfolio').insert([{ user_id: req.user.userId, symbol, quantity, average_price: executionPrice }])
+                    supabase.from('users').update({ balance: newBalance }).eq('id', userId),
+                    supabase.from('portfolio').insert([{ user_id: userId, symbol, quantity, average_price: executionPrice }])
                 ]);
                 const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 3000));
                 const [userUpdateRes, portfolioInsertRes] = await Promise.race([updatePromise, timeoutPromise]);
                 
                 if (userUpdateRes.error || portfolioInsertRes.error) {
                     console.error("❌ Supabase update failed, falling back to local DB");
-                    localDb.updateUserBalance(req.user.userId, newBalance);
-                    addedTrade = localDb.addTrade(req.user.userId, symbol, quantity, executionPrice);
+                    localDb.updateUserBalance(userId, newBalance);
+                    addedTrade = localDb.addTrade(userId, symbol, quantity, executionPrice);
                 } else {
-                    localDb.updateUserBalance(req.user.userId, newBalance);
-                    addedTrade = localDb.addTrade(req.user.userId, symbol, quantity, executionPrice);
+                    localDb.updateUserBalance(userId, newBalance);
+                    addedTrade = localDb.addTrade(userId, symbol, quantity, executionPrice);
                 }
             } catch (err) {
                 console.error("❌ Supabase update timed out/failed, falling back to local DB:", err.message);
-                localDb.updateUserBalance(req.user.userId, newBalance);
-                addedTrade = localDb.addTrade(req.user.userId, symbol, quantity, executionPrice);
+                localDb.updateUserBalance(userId, newBalance);
+                addedTrade = localDb.addTrade(userId, symbol, quantity, executionPrice);
             }
         } else {
-            localDb.updateUserBalance(req.user.userId, newBalance);
-            addedTrade = localDb.addTrade(req.user.userId, symbol, quantity, executionPrice);
+            localDb.updateUserBalance(userId, newBalance);
+            addedTrade = localDb.addTrade(userId, symbol, quantity, executionPrice);
         }
         
-        if (userPortfolioCache[req.user.userId]) {
-            userPortfolioCache[req.user.userId].push(addedTrade);
+        if (userPortfolioCache[userId]) {
+            userPortfolioCache[userId].push(addedTrade);
         } else {
-            userPortfolioCache[req.user.userId] = localDb.getPortfolio(req.user.userId);
+            userPortfolioCache[userId] = localDb.getPortfolio(userId);
         }
-        delete userTradesCache[req.user.userId];
+        delete userTradesCache[userId];
         
         console.log(`✅ [API BUY] Success: User=${userId}, Symbol=${symbol}, Price=${executionPrice}`);
-        res.status(200).json({ message: `Bought ${quantity} lots of ${symbol} at ₹${executionPrice}! 🚀`, newBalance, executedPrice: executionPrice });
+        return { status: 200, body: { message: `Bought ${quantity} lots of ${symbol} at ₹${executionPrice}! 🚀`, newBalance, executedPrice: executionPrice } };
     } catch (err) { 
         console.error(`❌ [API BUY] Global Error:`, err);
-        res.status(500).json({ error: "Buy error." }); 
+        return { status: 500, body: { error: "Buy error." } }; 
     } finally {
         releaseLock(userId);
     }
-});
+}
 
 // SELL
 app.post('/api/sell', authMiddleware, async (req, res) => {
-    const userId = req.user.userId;
-    const { symbol, quantity, isAutoTrade } = req.body;
+    const result = await sellPaperOrder(req.user.userId, req.body);
+    res.status(result.status).json(result.body);
+});
+
+async function sellPaperOrder(userId, order, limit, settlementPrice) {
+    const { symbol, isAutoTrade } = order;
+    const quantity = Number(order.quantity);
     console.log(`📥 [API SELL] Received: User=${userId}, Symbol=${symbol}, Qty=${quantity}, Auto=${isAutoTrade}`);
     if (localDb.checkUserBlocked(userId)) {
-        return res.status(403).json({ error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." });
+        return { status: 403, body: { error: "⚠️ Your account has been permanently blocked due to a payment fraud attempt (Fake UTR Ref). Contact admin for review." } };
     }
-    if (!checkIsMarketOpen()) {
-        return res.status(400).json({ error: "Market is closed. Trading is only allowed between 9:15 AM and 3:30 PM IST on weekdays." });
+    if (!Number.isSafeInteger(Number(quantity)) || Number(quantity) <= 0 || (settlementPrice === undefined && checkIsOptionExpired(symbol))) {
+        return { status: 400, body: { error: "Invalid quantity or expired contract." } };
     }
     if (isAutoTrade && localDb.checkUserInvoiceLocked(userId)) {
-        return res.status(403).json({ error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." });
+        return { status: 403, body: { error: "Your bot is locked due to an unpaid commission invoice! Please pay the flat 10% commission on your Admin panel or support chat to unlock." } };
     }
     try {
         await acquireLock(userId);
-        let executionPrice;
-        let fetchedPrice = null;
-        if (checkIsMarketOpen()) {
-            try {
-                fetchedPrice = await getLivePriceForSymbol(symbol, true);
-                if (fetchedPrice && fetchedPrice > 0) {
-                    executionPrice = fetchedPrice;
-                    console.log(`⚡ [API SELL] Live market hours: Using fresh broker price: ₹${executionPrice}`);
-                }
-            } catch (priceErr) {
-                console.error(`❌ [API SELL] Live price fetch failed, attempting cache/client fallback: ${priceErr.message}`);
-            }
-        }
+        const executionPrice = settlementPrice ?? paperQuote(symbol)?.ltp;
+        if (executionPrice === undefined) return { status: 400, body: { error: "No paper quote for this instrument." } };
+        if (limit && (!localDb.getPendingLimitOrders().some(o => o.id === limit.id) ||
+            executionPrice < limit.price)) return { status: 409 };
 
-        if (!executionPrice) {
-            if (req.body.price && !isNaN(Number(req.body.price)) && Number(req.body.price) > 0) {
-                executionPrice = Number(req.body.price);
-                console.log(`⚡ [API SELL] Fallback: Using client-provided price: ₹${executionPrice}`);
-            } else {
-                // Try cache first
-                const parsed = parseOptionSymbol(symbol);
-                if (parsed) {
-                    const dateStr = parsed.expiry.toUpperCase().replace(/\s+/g, '');
-                    const key = `${parsed.scripName}_${dateStr}_${parsed.strike}_${parsed.type}`;
-                    const item = scripMap[key];
-                    if (item && optionQuotesCache[item.token]) {
-                        executionPrice = optionQuotesCache[item.token].price;
-                        console.log(`♻️ [API SELL] Fallback: Using cached real market price: ₹${executionPrice}`);
-                    }
-                }
-                
-                // Only allow Black-Scholes calculation when the market is closed!
-                if (!executionPrice && !checkIsMarketOpen()) {
-                    try {
-                        if (parsed) {
-                            const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-                            const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice || 24500;
-                            const isCall = parsed.type === "CE";
-                            const strike = parseFloat(parsed.strike);
-                            const dte = parseDteFromSymbol(symbol);
-                            const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                            executionPrice = runBlackScholes(spot, strike, dte, isCall, iv);
-                            console.log(`⚠️ [API SELL] Fallback: Computed Black-Scholes price: ₹${executionPrice}`);
-                        }
-                    } catch (calcErr) {
-                        console.error(`❌ Fallback Black-Scholes calculation failed: ${calcErr.message}`);
-                    }
-                }
-            }
-        }
-
-        if (!executionPrice) {
-            return res.status(503).json({ error: "Live market price is currently unavailable and no cache exists. Please try again." });
-        }
 
         let portfolioData = [];
         let userData = null;
@@ -1544,10 +1379,10 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
         
         try {
             const fetchPromise = Promise.all([
-                userPortfolioCache[req.user.userId]
-                    ? Promise.resolve({ data: userPortfolioCache[req.user.userId], error: null })
-                    : supabase.from('portfolio').select('*').eq('user_id', req.user.userId),
-                supabase.from('users').select('balance, email').eq('id', req.user.userId).single()
+                userPortfolioCache[userId]
+                    ? Promise.resolve({ data: userPortfolioCache[userId], error: null })
+                    : supabase.from('portfolio').select('*').eq('user_id', userId),
+                supabase.from('users').select('balance, email').eq('id', userId).single()
             ]);
             const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 2000));
             const [portRes, userRes] = await Promise.race([fetchPromise, timeoutPromise]);
@@ -1557,19 +1392,19 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
             } else {
                 portfolioData = portRes.data || [];
                 userData = userRes.data;
-                localDb.syncFromSupabase(req.user.userId, userData, portfolioData);
+                localDb.syncFromSupabase(userId, userData, portfolioData);
             }
         } catch (e) {
             dbFailed = true;
         }
         
         if (dbFailed) {
-            portfolioData = localDb.getPortfolio(req.user.userId);
-            userData = { balance: localDb.getUserBalance(req.user.userId, 200000) };
+            portfolioData = localDb.getPortfolio(userId);
+            userData = { balance: localDb.getUserBalance(userId, 200000) };
         }
 
         const matchedHoldings = (portfolioData || []).filter(p => p.symbol === symbol);
-        if (matchedHoldings.length === 0) return res.status(400).json({ error: "No holding found." });
+        if (matchedHoldings.length === 0) return { status: 400, body: { error: "No holding found." } };
 
         let totalShares = 0;
         matchedHoldings.forEach(p => totalShares += Number(p.quantity));
@@ -1580,7 +1415,7 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
             quantityToSell = totalShares;
         }
         if (quantityToSell <= 0) {
-            return res.status(400).json({ error: "No active position holdings to sell." });
+            return { status: 400, body: { error: "No active position holdings to sell." } };
         }
 
         const balance = userData.balance;
@@ -1590,26 +1425,26 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
         if (!dbFailed) {
             try {
                 const updatePromise = Promise.all([
-                    supabase.from('users').update({ balance: newBalance }).eq('id', req.user.userId),
-                    supabase.from('portfolio').insert([{ user_id: req.user.userId, symbol, quantity: -quantityToSell, average_price: executionPrice }])
+                    supabase.from('users').update({ balance: newBalance }).eq('id', userId),
+                    supabase.from('portfolio').insert([{ user_id: userId, symbol, quantity: -quantityToSell, average_price: executionPrice }])
                 ]);
                 const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 3000));
                 const [userUpdateRes, portfolioInsertRes] = await Promise.race([updatePromise, timeoutPromise]);
                 
                 if (userUpdateRes.error || portfolioInsertRes.error) {
-                    localDb.updateUserBalance(req.user.userId, newBalance);
-                    addedTrade = localDb.addTrade(req.user.userId, symbol, -quantityToSell, executionPrice);
+                    localDb.updateUserBalance(userId, newBalance);
+                    addedTrade = localDb.addTrade(userId, symbol, -quantityToSell, executionPrice);
                 } else {
-                    localDb.updateUserBalance(req.user.userId, newBalance);
-                    addedTrade = localDb.addTrade(req.user.userId, symbol, -quantityToSell, executionPrice);
+                    localDb.updateUserBalance(userId, newBalance);
+                    addedTrade = localDb.addTrade(userId, symbol, -quantityToSell, executionPrice);
                 }
             } catch (err) {
-                localDb.updateUserBalance(req.user.userId, newBalance);
-                addedTrade = localDb.addTrade(req.user.userId, symbol, -quantityToSell, executionPrice);
+                localDb.updateUserBalance(userId, newBalance);
+                addedTrade = localDb.addTrade(userId, symbol, -quantityToSell, executionPrice);
             }
         } else {
-            localDb.updateUserBalance(req.user.userId, newBalance);
-            addedTrade = localDb.addTrade(req.user.userId, symbol, -quantityToSell, executionPrice);
+            localDb.updateUserBalance(userId, newBalance);
+            addedTrade = localDb.addTrade(userId, symbol, -quantityToSell, executionPrice);
         }
         
         // Calculate average entry price using only the active open holdings (FIFO/LIFO style)
@@ -1632,12 +1467,12 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
         }
 
         const tradePnl = quantityToSell * (executionPrice - avgEntry);
-        const billing = localDb.trackTradeProfit(req.user.userId, tradePnl) || { dailyProfit: 0, unpaidInvoice: 0 };
+        const billing = localDb.trackTradeProfit(userId, tradePnl) || { dailyProfit: 0, unpaidInvoice: 0 };
 
-        if (userPortfolioCache[req.user.userId]) {
-            userPortfolioCache[req.user.userId].push(addedTrade);
+        if (userPortfolioCache[userId]) {
+            userPortfolioCache[userId].push(addedTrade);
         } else {
-            userPortfolioCache[req.user.userId] = localDb.getPortfolio(req.user.userId);
+            userPortfolioCache[userId] = localDb.getPortfolio(userId);
         }
         // Clear morning open range boundaries to allow next completed candle to set a fresh range
         const baseSymbol = symbol.startsWith("NIFTY") ? "NIFTY50" : (symbol.startsWith("BANKNIFTY") ? "BANKNIFTY" : (symbol.startsWith("SENSEX") ? "SENSEX" : null));
@@ -1646,25 +1481,26 @@ app.post('/api/sell', authMiddleware, async (req, res) => {
             marketState[baseSymbol].firstCandle1mLow = null;
             console.log(`[Morning Scalper] Reset range limits for ${baseSymbol} after position closed.`);
         }
-        delete userTradesCache[req.user.userId];
+        delete userTradesCache[userId];
 
-        console.log(`✅ [API SELL] Success: User=${req.user.userId}, Symbol=${symbol}, Price=${executionPrice}, PnL=₹${tradePnl.toFixed(2)}`);
-        res.status(200).json({ 
+        console.log(`✅ [API SELL] Success: User=${userId}, Symbol=${symbol}, Price=${executionPrice}, PnL=₹${tradePnl.toFixed(2)}`);
+        return { status: 200, body: { 
             message: `Sold ${quantityToSell} shares of ${symbol} at ₹${executionPrice}! 💸`, 
             newBalance, 
             executedPrice: executionPrice,
             tradePnl,
             billing
-        });
+        } };
     } catch (err) { 
         console.error(`❌ [API SELL] Global Error:`, err);
-        res.status(500).json({ error: "Sell error." }); 
+        return { status: 500, body: { error: "Sell error." } }; 
     } finally {
         releaseLock(userId);
     }
-});
+}
 
 function parseOptionSymbol(symbol) {
+    if (typeof symbol !== "string") return null;
     const match = symbol.trim().match(/^(NIFTY50|NIFTY|BANKNIFTY|SENSEX)\s+(.+)\s+(\d+)\s+(CE|PE)$/i);
     if (!match) return null;
 
@@ -1684,6 +1520,7 @@ function parseOptionSymbol(symbol) {
     const year = cleanExpiry.substring(5, 7);
     const scripExpiry = `${day}${month}20${year}`;
 
+    if (!Number.isFinite(expiryCutoff(scripExpiry)) || Number(strike) <= 0) return null;
     return { scripName, scripExpiry, strike, type };
 }
 
@@ -1723,29 +1560,18 @@ function checkIsOptionExpired(symbol) {
     const parsed = parseOptionSymbol(symbol);
     if (!parsed) return false;
     
-    const scripExpiry = parsed.scripExpiry; // format: "DDMMMYYYY"
-    if (!scripExpiry || scripExpiry.length !== 9) return false;
-    
-    const day = parseInt(scripExpiry.substring(0, 2), 10);
-    const monthStr = scripExpiry.substring(2, 5).toUpperCase();
-    const year = parseInt(scripExpiry.substring(5, 9), 10);
-    
-    const months = {
-        JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
-        JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11
-    };
-    
-    const month = months[monthStr];
-    if (month === undefined) return false;
-    
-    // Market closes at 3:30 PM (15:30) IST, which is 10:00 UTC.
-    const expiryDate = new Date(Date.UTC(year, month, day, 10, 0, 0));
-    const now = new Date();
-    
-    return now > expiryDate;
+    return Date.now() >= expiryCutoff(parsed.scripExpiry);
 }
 
-// GET USER BALANCE
+function expiryCutoff(expiry) {
+    if (!/^\d{2}[A-Z]{3}\d{4}$/.test(expiry)) return NaN;
+    const day = Number(expiry.slice(0, 2));
+    const month = 'JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC'.indexOf(expiry.slice(2, 5));
+    if (month < 0 || month % 3) return NaN;
+    const time = Date.UTC(Number(expiry.slice(5)), month / 3, day, 10);
+    return new Date(time).getUTCDate() === day ? time : NaN;
+}
+
 app.get('/api/balance', authMiddleware, async (req, res) => {
     try {
         let balance;
@@ -2017,86 +1843,13 @@ app.get('/api/portfolio', authMiddleware, async (req, res) => {
                 averagePrice: pos.averagePrice
             }));
         
-        // Enrich activePositions with actual live prices
-        const tokensNFO = [];
-        const tokensBFO = [];
-
-        activePositions.forEach(pos => {
-            pos.livePrice = pos.averagePrice; // default fallback
-            pos.high = 0;
-            pos.low = 0;
-            pos.close = 0;
-
-            // 1. Check if index
-            if (marketState[pos.symbol]) {
-                pos.livePrice = marketState[pos.symbol].currentPrice;
-                return;
-            }
-
-            // 2. Check if option
-            const parsed = parseOptionSymbol(pos.symbol);
-            if (parsed) {
-                // If market is closed, calculate premium dynamically using Black-Scholes so it fluctuates in real-time
-                if (!checkIsMarketOpen()) {
-                    const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-                    const item = scripMap[key];
-                    const cached = item ? optionQuotesCache[item.token] : null;
-                    
-                    if (cached) {
-                        // Use real cached broker prices when market is closed!
-                        pos.livePrice = cached.price;
-                        pos.high = cached.high || (cached.price * 1.08);
-                        pos.low = cached.low || (cached.price * 0.92);
-                        pos.close = cached.close || (cached.price * 1.01);
-                        return; // Skip batch fetch from broker
-                    }
-                    
-                    const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-                    const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice;
-                    if (spot) {
-                        const isCall = parsed.type === "CE";
-                        const strike = parseFloat(parsed.strike);
-                        const dte = parseDteFromSymbol(pos.symbol);
-                        const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                        
-                        const calcPrice = runBlackScholes(spot, strike, dte, isCall, iv);
-                        pos.livePrice = calcPrice;
-                        pos.high = calcPrice * 1.08;
-                        pos.low = calcPrice * 0.92;
-                        pos.close = calcPrice * 1.01;
-                        return; // Skip batch fetch from broker
-                    }
-                }
-
-                const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-                const item = scripMap[key];
-                if (item) {
-                    const cached = optionQuotesCache[item.token];
-                    if (cached) {
-                        pos.livePrice = cached.price;
-                        pos.high = cached.high || 0;
-                        pos.low = cached.low || 0;
-                        pos.close = cached.close || 0;
-                        
-                        // Stale-While-Revalidate: trigger async background fetch if cache is older than 300ms
-                        if (Date.now() - cached.timestamp >= 300) {
-                            if (item.exch_seg === 'BFO') tokensBFO.push(item.token);
-                            else tokensNFO.push(item.token);
-                        }
-                    } else {
-                        // Use default fallback (pos.averagePrice)
-                        if (item.exch_seg === 'BFO') tokensBFO.push(item.token);
-                        else tokensNFO.push(item.token);
-                    }
-                }
-            }
-        });
-
-        // Trigger non-blocking async background fetch if cache needs update or is missing
-        if (tokensNFO.length > 0 || tokensBFO.length > 0) {
-            fetchAndCacheOptionPrices(tokensNFO, tokensBFO);
+        for (const pos of activePositions) {
+            const quote = paperQuote(pos.symbol);
+            pos.livePrice = quote?.ltp ?? pos.averagePrice;
+            pos.high = quote?.high || 0;
+            pos.low = quote?.low || 0;
+            pos.close = quote?.close || 0;
         }
-
         res.status(200).json(activePositions);
     } catch (err) { 
         console.error("Portfolio fetch error:", err);
@@ -2112,159 +1865,25 @@ app.post('/api/options-chain/quotes', async (req, res) => {
             return res.status(400).json({ error: "Missing required fields underlying, expiryLabel, strikes" });
         }
 
-        let scripName = underlying;
-        if (underlying === 'NIFTY50') scripName = 'NIFTY';
-        
-        const cleanExpiry = expiryLabel.replace(/[\s-,\.]/g, '').toUpperCase();
-        if (cleanExpiry.length !== 7) {
-            return res.status(400).json({ error: "Invalid expiryLabel format" });
-        }
-        const day = cleanExpiry.substring(0, 2);
-        const month = cleanExpiry.substring(2, 5);
-        const year = cleanExpiry.substring(5, 7);
-        const scripExpiry = `${day}${month}20${year}`;
-
         const quotes = {};
-
-        // If market is closed, calculate premium dynamically using Black-Scholes so it fluctuates in real-time
-        if (!checkIsMarketOpen()) {
-            const spotSymbol = scripName === 'NIFTY' ? 'NIFTY50' : scripName;
-            const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice;
-            if (spot) {
-                const dte = parseDteFromSymbol(`${underlying} ${expiryLabel} ${strikes[0]} CE`);
-                const iv = scripName === "BANKNIFTY" ? 0.16 : 0.13;
-                
-                strikes.forEach(strike => {
-                    const cePrice = runBlackScholes(spot, strike, dte, true, iv);
-                    const pePrice = runBlackScholes(spot, strike, dte, false, iv);
-                    
-                    quotes[strike] = { CE: cePrice, PE: pePrice };
-                    
-                    // Also populate cache for single LTP queries
-                    const keyCE = `${scripName}_${scripExpiry}_${strike}_CE`;
-                    const keyPE = `${scripName}_${scripExpiry}_${strike}_PE`;
-                    const itemCE = scripMap[keyCE];
-                    const itemPE = scripMap[keyPE];
-                    if (itemCE) {
-                        const existing = optionQuotesCache[itemCE.token];
-                        optionQuotesCache[itemCE.token] = {
-                            price: cePrice,
-                            high: cePrice * 1.08,
-                            low: cePrice * 0.92,
-                            close: existing?.close || (cePrice * 1.01),
-                            timestamp: Date.now()
-                        };
-                    }
-                    if (itemPE) {
-                        const existing = optionQuotesCache[itemPE.token];
-                        optionQuotesCache[itemPE.token] = {
-                            price: pePrice,
-                            high: pePrice * 1.08,
-                            low: pePrice * 0.92,
-                            close: existing?.close || (pePrice * 1.01),
-                            timestamp: Date.now()
-                        };
-                    }
-                });
-                return res.status(200).json({ quotes });
-            }
+        for (const strike of strikes) {
+            const call = paperQuote(`${underlying} ${expiryLabel} ${strike} CE`, false);
+            const put = paperQuote(`${underlying} ${expiryLabel} ${strike} PE`, false);
+            if (!call || !put) return res.status(400).json({ error: "Unknown or expired option." });
+            quotes[strike] = { CE: call.ltp, PE: put.ltp };
         }
-
-        const tokensNFO = [];
-        const tokensBFO = [];
-        const tokenToStrikeMap = {};
-
-        strikes.forEach(strike => {
-            quotes[strike] = { CE: null, PE: null };
-
-            const itemCE = findScripItem(scripName, scripExpiry, strike, 'CE');
-            const itemPE = findScripItem(scripName, scripExpiry, strike, 'PE');
-
-            if (itemCE) {
-                const cached = optionQuotesCache[itemCE.token];
-                if (cached && (Date.now() - cached.timestamp < 8000)) {
-                    quotes[strike].CE = cached.price;
-                } else {
-                    if (itemCE.exch_seg === 'BFO') tokensBFO.push(itemCE.token);
-                    else tokensNFO.push(itemCE.token);
-                    tokenToStrikeMap[itemCE.token] = { strike, type: 'CE' };
+        // Refresh all missing broker quotes together on the existing throttled feed.
+        if (usingLivePrices(underlying)) {
+            const nfo = [], bfo = [];
+            for (const strike of strikes) {
+                for (const type of ['CE', 'PE']) {
+                    const parsed = parseOptionSymbol(`${underlying} ${expiryLabel} ${strike} ${type}`);
+                    const item = optionContract(parsed);
+                    if (item && !freshOptionQuote(item)) (item.exch_seg === 'BFO' ? bfo : nfo).push(item.token);
                 }
             }
-            if (itemPE) {
-                const cached = optionQuotesCache[itemPE.token];
-                if (cached && (Date.now() - cached.timestamp < 8000)) {
-                    quotes[strike].PE = cached.price;
-                } else {
-                    if (itemPE.exch_seg === 'BFO') tokensBFO.push(itemPE.token);
-                    else tokensNFO.push(itemPE.token);
-                    tokenToStrikeMap[itemPE.token] = { strike, type: 'PE' };
-                }
-            }
-        });
-
-        const exchangeTokens = {};
-        if (tokensNFO.length > 0) exchangeTokens["NFO"] = tokensNFO;
-        if (tokensBFO.length > 0) exchangeTokens["BFO"] = tokensBFO;
-
-        if (Object.keys(exchangeTokens).length > 0) {
-            if (!angelJwtToken) {
-                await angelLogin();
-            }
-            if (angelJwtToken) {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 12000);
-                try {
-                    const quoteRes = await axios.post('https://apiconnect.angelbroking.com/rest/secure/angelbroking/market/v1/quote/', {
-                        mode: "LTP",
-                        exchangeTokens
-                    }, {
-                        headers: {
-                            'Authorization': `Bearer ${angelJwtToken}`,
-                            'Content-Type': 'application/json',
-                            'Accept': 'application/json',
-                            'X-UserType': 'USER',
-                            'X-SourceID': 'WEB',
-                            'X-PrivateKey': process.env.ANGEL_API_KEY,
-                            'X-ClientLocalIP': '192.168.1.1',
-                            'X-ClientPublicIP': '106.202.70.114',
-                            'X-MACAddress': '00:00:00:00:00:00'
-                        },
-                        signal: controller.signal
-                    });
-                    clearTimeout(timeoutId);
-
-                    const data = quoteRes.data;
-                    if (typeof data === 'string') {
-                        if (data.includes("Access denied") || data.includes("Access Denied")) {
-                            console.warn("⚠️ Angel One returned Access Denied (Rate limit hit) in option chain query. Keeping token.");
-                        }
-                        throw new Error(`Non-JSON option chain response: ${data.substring(0, 50)}`);
-                    }
-                    const fetched = data?.data?.fetched || [];
-                    fetched.forEach(item => {
-                        const match = tokenToStrikeMap[item.symbolToken];
-                        if (match && item.ltp !== undefined) {
-                            quotes[match.strike][match.type] = item.ltp;
-                            optionQuotesCache[item.symbolToken] = {
-                                ...(optionQuotesCache[item.symbolToken] || {}),
-                                price: item.ltp,
-                                timestamp: Date.now()
-                            };
-                        }
-                    });
-                } catch {
-                    clearTimeout(timeoutId);
-                    // On timeout, use stale cache
-                    Object.entries(tokenToStrikeMap).forEach(([token, match]) => {
-                        const stale = optionQuotesCache[token];
-                        if (stale && !quotes[match.strike][match.type]) {
-                            quotes[match.strike][match.type] = stale.price;
-                        }
-                    });
-                }
-            }
+            if (nfo.length || bfo.length) fetchAndCacheOptionPrices(nfo, bfo);
         }
-
         res.status(200).json({ quotes });
     } catch (err) {
         console.error("Error in options quotes route:", err.message);
@@ -2273,48 +1892,43 @@ app.post('/api/options-chain/quotes', async (req, res) => {
 });
 
 // GET DYNAMIC ACTIVE EXPIRIES FROM ANGEL ONE SCRIP MASTER FOR AN INDEX
-app.get('/api/options-expiries', (req, res) => {
-    try {
-        const { symbol } = req.query;
-        if (!symbol) return res.status(400).json({ error: "Symbol required" });
+const expiryCache = new Map();
 
-        let scripName = symbol;
-        if (symbol === 'NIFTY50' || symbol === 'NIFTY') scripName = 'NIFTY';
-
-        const expiries = new Set();
-        Object.keys(scripMap).forEach(key => {
-            const parts = key.split('_');
-            if (parts[0] === scripName) {
-                expiries.add(parts[1]);
+function activeExpiries(symbol) {
+    const name = symbol === 'NIFTY50' ? 'NIFTY' : symbol;
+    const listed = listedExpiries[name];
+    if (!(listed instanceof Set)) return [];
+    const now = Date.now();
+    const cached = expiryCache.get(name);
+    if (cached && cached.size === listed.size && now < cached.until) return cached.labels;
+    let dates = [...listed].map(expiryCutoff).filter(time => time > now).sort((a, b) => a - b);
+    // An old scrip master can contain only distant quarterly contracts.
+    if (!dates.length || dates[0] - now > (name === 'BANKNIFTY' ? 35 : 8) * 86400000) {
+        dates = [];
+        const day = new Date(now + 19800000);
+        day.setUTCHours(10, 0, 0, 0);
+        while (dates.length < 6) {
+            if (day.getUTCDay() === (name === 'SENSEX' ? 4 : 2)) {
+                const nextWeek = new Date(day.getTime() + 7 * 86400000);
+                if (name !== 'BANKNIFTY' || day.getUTCMonth() !== nextWeek.getUTCMonth()) {
+                    const cutoff = new Date(day);
+                    while (!isExchangeDay(cutoff)) cutoff.setUTCDate(cutoff.getUTCDate() - 1);
+                    if (cutoff.getTime() > now) dates.push(cutoff.getTime());
+                }
             }
-        });
-
-        const list = Array.from(expiries).map(expiry => {
-            // expiry format: e.g. 23JUL2026 or 23JUL26
-            const day = expiry.substring(0, 2);
-            const month = expiry.substring(2, 5);
-            // Handle both 2026 (length 9) and 26 (length 7)
-            const year = expiry.length === 9 ? expiry.substring(7, 9) : expiry.substring(5, 7);
-            const label = `${day} ${month} ${year}`;
-            
-            const monthIndex = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'].indexOf(month.toUpperCase());
-            const dateObj = new Date(parseInt(`20${year}`), monthIndex >= 0 ? monthIndex : 0, parseInt(day));
-            
-            return {
-                label,
-                date: dateObj
-            };
-        })
-        .filter(l => !isNaN(l.date.getTime()))
-        .sort((a, b) => a.date - b.date)
-        .map(l => l.label);
-
-        // Keep top 6 active expiries
-        res.json(list.slice(0, 6));
-    } catch (err) {
-        console.error("Error in options-expiries route:", err.message);
-        res.status(500).json({ error: "Failed to fetch expiries" });
+            day.setUTCDate(day.getUTCDate() + 1);
+        }
     }
+    const labels = dates.slice(0, 6).map(time => new Date(time).toLocaleDateString('en-GB', {
+        day: '2-digit', month: 'short', year: '2-digit', timeZone: 'UTC'
+    }).toUpperCase().replace('SEPT', 'SEP'));
+    expiryCache.set(name, { labels, size: listed.size, until: dates[0] });
+    return labels;
+}
+
+app.get('/api/options-expiries', (req, res) => {
+    if (!req.query.symbol) return res.status(400).json({ error: "Symbol required" });
+    res.json(activeExpiries(req.query.symbol));
 });
 
 // GET REAL LTP AND OHLC FOR A SINGLE OPTION SYMBOL (used by bot)
@@ -2326,78 +1940,9 @@ app.post('/api/option-ltp', async (req, res) => {
         const parsed = parseOptionSymbol(symbol);
         if (!parsed) return res.status(400).json({ error: "Invalid option symbol", ltp: null });
 
-        const item = findScripItem(parsed.scripName, parsed.scripExpiry, parsed.strike, parsed.type);
-        if (!item) return res.status(404).json({ error: "Symbol not found in scripMap", ltp: null });
-
-        // Check cache first
-        const cached = optionQuotesCache[item.token];
-        const isStale = cached && checkIsMarketOpen() && (Date.now() - cached.timestamp >= 5000);
-        
-        if (cached && !isStale) {
-            return res.json({ 
-                ltp: cached.price, 
-                high: cached.high || 0,
-                low: cached.low || 0,
-                close: cached.close || 0,
-                cached: true 
-            });
-        }
-
-        // Try to fetch synchronously to get real price if cache is missing or stale
-        try {
-            const nfo = item.exch_seg !== 'BFO' ? [item.token] : [];
-            const bfo = item.exch_seg === 'BFO' ? [item.token] : [];
-            await fetchAndCacheOptionPrices(nfo, bfo);
-            const freshCached = optionQuotesCache[item.token];
-            if (freshCached) {
-                return res.json({
-                    ltp: freshCached.price,
-                    high: freshCached.high || 0,
-                    low: freshCached.low || 0,
-                    close: freshCached.close || 0,
-                    cached: false
-                });
-            }
-        } catch (fetchErr) {
-            console.error(`❌ Sync fetch failed in option-ltp route: ${fetchErr.message}`);
-        }
-
-        if (cached) {
-            console.log(`♻️ [Stale Cache Fallback] Sync fetch failed for ${symbol}. Returning stale cache price: ₹${cached.price}`);
-            return res.json({
-                ltp: cached.price,
-                high: cached.high || 0,
-                low: cached.low || 0,
-                close: cached.close || 0,
-                cached: true
-            });
-        }
-
-        // Only allow Black-Scholes fallback when the market is closed!
-        if (!checkIsMarketOpen()) {
-            const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-            const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice || 24500;
-            const isCall = parsed.type === "CE";
-            const strike = parseFloat(parsed.strike);
-            const dte = parseDteFromSymbol(symbol);
-            const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-            const calcPrice = runBlackScholes(spot, strike, dte, isCall, iv);
-            
-            // Trigger async background fetch to populate cache with real broker prices
-            const nfo = item.exch_seg !== 'BFO' ? [item.token] : [];
-            const bfo = item.exch_seg === 'BFO' ? [item.token] : [];
-            fetchAndCacheOptionPrices(nfo, bfo);
-
-            return res.json({ 
-                ltp: calcPrice, 
-                high: calcPrice * 1.08,
-                low: calcPrice * 0.92,
-                close: calcPrice * 1.01,
-                cached: false 
-            });
-        }
-
-        return res.status(503).json({ error: "Option price is currently unavailable. Please try again.", ltp: null });
+        const quote = paperQuote(symbol);
+        if (!quote) return res.status(400).json({ error: "Unknown or expired option.", ltp: null });
+        return res.json(quote);
     } catch (err) {
         res.status(500).json({ error: err.message, ltp: null });
     }
@@ -2653,30 +2198,9 @@ async function formatOptionCandlesIfNeeded(indexCandles, symbol) {
 
     const strike = parseFloat(parsed.strike);
     const isCall = parsed.type === "CE";
-    const dte = parseDteFromSymbol(symbol);
     const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
 
-    // Fetch real LTP for offset anchoring
-    let realLtp = 0;
-    const key = `${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`;
-    const item = scripMap[key];
-    if (item) {
-        let cached = optionQuotesCache[item.token];
-        const isStale = !cached || (checkIsMarketOpen() && (Date.now() - cached.timestamp > 5000));
-        if (isStale) {
-            try {
-                const nfo = item.exch_seg !== 'BFO' ? [item.token] : [];
-                const bfo = item.exch_seg === 'BFO' ? [item.token] : [];
-                await fetchAndCacheOptionPrices(nfo, bfo);
-                cached = optionQuotesCache[item.token];
-            } catch (err) {
-                console.error("Failed to fetch option quotes for scaling:", err.message);
-            }
-        }
-        if (cached) {
-            realLtp = cached.price || cached.ltp || 0;
-        }
-    }
+    const realLtp = paperQuote(symbol)?.ltp || 0;
 
     const calculatedCandles = indexCandles.map(c => {
         const candleDte = parseDteFromSymbol(symbol, c.time);
@@ -2712,22 +2236,50 @@ async function formatOptionCandlesIfNeeded(indexCandles, symbol) {
     return calculatedCandles;
 }
 
+function paperCandles(underlying, tf) {
+    const state = marketState[underlying];
+    const interval = Math.max(1, tf) * 60;
+    const buckets = new Map();
+    const add = (time, candle) => {
+        const bucket = Math.floor(time / interval) * interval;
+        const bar = buckets.get(bucket);
+        if (!bar) buckets.set(bucket, { ...candle, time: bucket });
+        else {
+            bar.high = Math.max(bar.high, candle.high);
+            bar.low = Math.min(bar.low, candle.low);
+            bar.close = candle.close;
+        }
+    };
+    for (const candle of state.candles1m) {
+        const stamp = /(?:Z|[+-]\d\d:\d\d)$/.test(candle.time) ? candle.time : candle.time + '+05:30';
+        const time = Date.parse(stamp) / 1000;
+        if (Number.isFinite(time) && time <= Date.now() / 1000) add(time, candle);
+    }
+    const price = state.currentPrice;
+    add(Date.now() / 1000, { open: state.currentCandleOpen1m ?? price, high: state.currentCandleHigh1m ?? price,
+        low: state.currentCandleLow1m ?? price, close: price });
+    return [...buckets.values()].sort((a, b) => a.time - b.time);
+}
+
 // GET REAL HISTORICAL CANDLES FOR INDEX OR OPTION
 app.get('/api/historical-candles', async (req, res) => {
+    const { symbol, timeframe, range } = req.query;
+    if (!symbol) return res.status(400).json({ error: "Symbol required" });
+
+    const tf = parseInt(timeframe) || 5;
+    const rng = range || 'Y';
+
+    let underlying = symbol.split(' ')[0].toUpperCase();
+    if (underlying === 'NIFTY') underlying = 'NIFTY50';
+    if (!['NIFTY50', 'BANKNIFTY', 'SENSEX'].includes(underlying)) {
+        underlying = 'NIFTY50';
+    }
+
+    const cacheKey = `${underlying}_${tf}_${rng}`;
+
+    const fallback = () => rng === 'Y' ? formatOptionCandlesIfNeeded(paperCandles(underlying, tf), symbol) : [];
     try {
-        const { symbol, timeframe, range } = req.query;
-        if (!symbol) return res.status(400).json({ error: "Symbol required" });
-
-        const tf = parseInt(timeframe) || 5;
-        const rng = range || 'Y';
-
-        let underlying = symbol.split(' ')[0].toUpperCase();
-        if (underlying === 'NIFTY') underlying = 'NIFTY50';
-        if (!['NIFTY50', 'BANKNIFTY', 'SENSEX'].includes(underlying)) {
-            underlying = 'NIFTY50';
-        }
-
-        const cacheKey = `${underlying}_${tf}_${rng}`;
+        if (!usingLivePrices(underlying) && rng === 'Y') return res.json(await fallback());
         const cached = historicalCache[cacheKey];
         const cacheLimit = checkIsMarketOpen() ? (3 * 60 * 1000) : (30 * 60 * 1000); // 3 mins when open, 30 min when closed
         if (cached && (Date.now() - cached.timestamp < cacheLimit)) {
@@ -2810,14 +2362,13 @@ app.get('/api/historical-candles', async (req, res) => {
     } catch (err) {
         checkIfTokenInvalid(err);
         console.error(`❌ Historical candles fetch error:`, err.message);
-        const cacheKey = `${underlying}_${tf}_${rng}`;
         const staleCached = historicalCache[cacheKey];
         if (staleCached && staleCached.data && staleCached.data.length > 0) {
             console.log(`♻️ Returning stale cached candles (${staleCached.data.length}) to prevent chart glitch.`);
             const formatted = await formatOptionCandlesIfNeeded(staleCached.data, symbol);
             return res.json(formatted);
         }
-        return res.json([]);
+        return res.json(await fallback());
     }
 });
 
@@ -2825,7 +2376,7 @@ app.get('/api/historical-candles', async (req, res) => {
 // SERVER + WEBSOCKET START (pehle define karo!)
 // ============================================================
 const server = app.listen(PORT, () => {
-    console.log(`🚀 SecureTrade running on port ${PORT}`);
+    console.log(`🚀 MarketX running on port ${PORT}`);
     syncAllKycConfigs();
 });
 const wss = new WebSocketServer({ server }); // wss yahan define hoga
@@ -2971,178 +2522,42 @@ async function fetchAndCacheOptionPrices(tokensNFO, tokensBFO) {
     }
 }
 
-async function getLivePriceForSymbol(symbol, forceFresh = false) {
-    // 1. Check if index
-    if (marketState[symbol]) {
-        return marketState[symbol].currentPrice || marketState[symbol].realPrice;
-    }
+function usingLivePrices(symbol) {
+    const state = marketState[symbol === 'NIFTY' ? 'NIFTY50' : symbol];
+    return Boolean(state?.live && checkIsMarketOpen() && Date.now() - state.lastQuoteAt < 8000);
+}
 
-    // 2. Parse option contract
+function optionContract(parsed) {
+    return scripMap[[parsed.scripName, parsed.scripExpiry, parsed.strike, parsed.type].join('_')];
+}
+
+function freshOptionQuote(item) {
+    const cached = item && optionQuotesCache[item.token];
+    return cached?.price > 0 && Date.now() - cached.timestamp < 8000 ? cached : null;
+}
+
+function paperQuote(symbol, refresh = true) {
     const parsed = parseOptionSymbol(symbol);
-    if (!parsed) {
-        throw new Error(`Symbol format is not recognized: ${symbol}`);
-    }
-
-    const item = findScripItem(parsed.scripName, parsed.scripExpiry, parsed.strike, parsed.type);
-    if (!item) {
-        throw new Error(`Option contract not found in Master Scrip: ${parsed.scripName}_${parsed.scripExpiry}_${parsed.strike}_${parsed.type}`);
-    }
-
-    // 3. Check Cache
-    if (!forceFresh) {
-        const cached = optionQuotesCache[item.token];
-        if (cached) {
-            // If market is open, use 300ms cache. If closed, use 12 hours to freeze at real close prices.
-            const maxAge = checkIsMarketOpen() ? 300 : (12 * 60 * 60 * 1000);
-            if (Date.now() - cached.timestamp < maxAge) {
-                console.log(`⚡ [Cache Hit] Live Price for ${symbol}: ₹${cached.price}`);
-                return cached.price;
-            } else {
-                // Stale-While-Revalidate: Use stale price immediately, trigger background refresh!
-                console.log(`♻️ [SWR Cache Hit] Stale Price for ${symbol}: ₹${cached.price}. Refreshing background cache...`);
-                const nfo = item.exch_seg !== 'BFO' ? [item.token] : [];
-                const bfo = item.exch_seg === 'BFO' ? [item.token] : [];
-                fetchAndCacheOptionPrices(nfo, bfo).catch(() => {});
-                return cached.price;
-            }
+    const name = parsed?.scripName || symbol;
+    const underlying = name === 'NIFTY' ? 'NIFTY50' : name;
+    const state = marketState[underlying];
+    if (!state?.currentPrice || checkIsOptionExpired(symbol)) return null;
+    if (!parsed) return { ltp: state.currentPrice, close: state.close || 0 };
+    const listed = listedExpiries[parsed.scripName];
+    const label = parsed.scripExpiry.slice(0, 2) + ' ' + parsed.scripExpiry.slice(2, 5) + ' ' + parsed.scripExpiry.slice(-2);
+    if (!listed.has(parsed.scripExpiry) && !activeExpiries(name).includes(label)) return null;
+    if (usingLivePrices(underlying)) {
+        const item = optionContract(parsed);
+        const quote = freshOptionQuote(item);
+        if (quote) return { ltp: quote.price, high: quote.high, low: quote.low, close: quote.close, source: 'live' };
+        if (item && refresh) {
+            const bfo = item.exch_seg === 'BFO';
+            fetchAndCacheOptionPrices(bfo ? [] : [item.token], bfo ? [item.token] : []);
         }
     }
-
-    // 4. If market is closed and no cache, fetch synchronously to get real close price first!
-    if (!checkIsMarketOpen()) {
-        try {
-            console.log(`🔍 [Market Closed Cache Miss] Fetching real close price for ${symbol} synchronously...`);
-            const nfo = item.exch_seg !== 'BFO' ? [item.token] : [];
-            const bfo = item.exch_seg === 'BFO' ? [item.token] : [];
-            await fetchAndCacheOptionPrices(nfo, bfo);
-            
-            // Check cache again after synchronous fetch
-            const freshCached = optionQuotesCache[item.token];
-            if (freshCached) {
-                console.log(`⚡ [Post-Sync Cache Hit] Real Close Price for ${symbol}: ₹${freshCached.price}`);
-                return freshCached.price;
-            }
-        } catch (fetchErr) {
-            console.error(`❌ Sync fetch failed for closed market: ${fetchErr.message}`);
-        }
-    }
-
-    // 5. If sync fetch fails or is open, calculate using Black-Scholes as last fallback
-    if (!checkIsMarketOpen()) {
-        const spotSymbol = parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName;
-        const spot = marketState[spotSymbol]?.currentPrice || marketState[spotSymbol]?.realPrice;
-        if (spot) {
-            const isCall = parsed.type === "CE";
-            const strike = parseFloat(parsed.strike);
-            const dte = parseDteFromSymbol(symbol);
-            const iv = parsed.scripName === "BANKNIFTY" ? 0.16 : 0.13;
-            
-            // Standard Normal Cumulative Distribution Function approximation
-            const stdNormalCDF = (x) => {
-                const t = 1 / (1 + 0.2316419 * Math.abs(x));
-                const d = 0.3989423 * Math.exp(-x * x / 2);
-                const prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-                if (x > 0) return 1 - prob;
-                return prob;
-            };
-            
-            const T = Math.max(dte, 0.5) / 365;
-            const sigma = iv;
-            const r = 0.07;
-            
-            const d1 = (Math.log(spot / strike) + (r + (sigma * sigma) / 2) * T) / (sigma * Math.sqrt(T));
-            const d2 = d1 - sigma * Math.sqrt(T);
-            
-            const Nd1 = stdNormalCDF(d1);
-            const Nd2 = stdNormalCDF(d2);
-            const N_d1 = stdNormalCDF(-d1);
-            const N_d2 = stdNormalCDF(-d2);
-            
-            const discount = Math.exp(-r * T);
-            
-            const premium = isCall 
-                ? (spot * Nd1 - strike * discount * Nd2) 
-                : (strike * discount * N_d2 - spot * N_d1);
-                
-            const calcPrice = Math.max(0.05, Math.round(premium * 20) / 20);
-            return calcPrice;
-        }
-    }
-
-    // 5. Fetch from Angel One API
-    if (!angelJwtToken) {
-        await angelLogin();
-    }
-    if (!angelJwtToken) {
-        throw new Error("Angel One session token is missing");
-    }
-
-    const exchangeTokens = {};
-    if (item.exch_seg === 'BFO') {
-        exchangeTokens["BFO"] = [item.token];
-    } else {
-        exchangeTokens["NFO"] = [item.token];
-    }
-
-    console.log(`📡 [Cache Miss] Fetching live price from Angel One for ${symbol}...`);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
-    try {
-        const quoteRes = await axios.post('https://apiconnect.angelbroking.com/rest/secure/angelbroking/market/v1/quote/', {
-            mode: "LTP",
-            exchangeTokens
-        }, {
-            headers: {
-                'Authorization': `Bearer ${angelJwtToken}`,
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-UserType': 'USER',
-                'X-SourceID': 'WEB',
-                'X-PrivateKey': process.env.ANGEL_API_KEY,
-                'X-ClientLocalIP': '192.168.1.1',
-                'X-ClientPublicIP': '106.202.70.114',
-                'X-MACAddress': '00:00:00:00:00:00'
-            },
-            signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        const data = quoteRes.data;
-        checkIfTokenInvalid(quoteRes);
-        if (typeof data === 'string') {
-            if (data.includes("Access denied") || data.includes("Access Denied")) {
-                console.warn("⚠️ Angel One returned Access Denied in direct query. Clearing token.");
-                angelJwtToken = null;
-            }
-            throw new Error(`Non-JSON direct quote response: ${data.substring(0, 50)}`);
-        }
-        const fetched = data?.data?.fetched || [];
-        if (fetched.length > 0 && fetched[0].ltp !== undefined) {
-            const ltp = fetched[0].ltp;
-            // Update cache, preserving existing OHLC details
-            optionQuotesCache[item.token] = {
-                ...(optionQuotesCache[item.token] || {}),
-                price: ltp,
-                timestamp: Date.now()
-            };
-            return ltp;
-        }
-    } catch (err) {
-        clearTimeout(timeoutId);
-        checkIfTokenInvalid(err);
-        console.error(`⚠️ Direct broker fetch failed for ${symbol}: ${err.message}`);
-        if (cached) {
-            console.log(`♻️ [Fallback to Cache] Using stale price of ₹${cached.price} for ${symbol} due to broker error.`);
-            return cached.price;
-        }
-        throw err;
-    }
-
-    if (cached) {
-        console.log(`♻️ [Fallback to Cache] Using stale price of ₹${cached.price} for ${symbol} due to empty response.`);
-        return cached.price;
-    }
-    throw new Error(`No LTP quote returned from Angel One for token ${item.token}`);
+    const dte = parseDteFromSymbol(symbol, (state.tickAt || Date.now()) / 1000);
+    const ltp = runBlackScholes(state.currentPrice, Number(parsed.strike), dte, parsed.type === 'CE', underlying === 'BANKNIFTY' ? 0.16 : 0.13);
+    return { ltp, high: 0, low: 0, close: 0, source: 'simulated' };
 }
 
 function checkIfTokenInvalid(obj) {
@@ -3169,6 +2584,7 @@ let lastLoginAttemptTime = 0;
 const LOGIN_COOLDOWN_MS = 15000;
 
 async function angelLogin() {
+    if (!checkIsMarketOpen() || !process.env.ANGEL_API_KEY) return false;
     if (angelJwtToken) {
         return true;
     }
@@ -3195,7 +2611,7 @@ async function angelLogin() {
                 secret: process.env.ANGEL_TOTP_SECRET,
                 encoding: 'base32'
             });
-            console.log(`🔐 Angel One Login... TOTP: ${totp}`);
+            console.log("Connecting to Angel One market data...");
             const res = await axios.post('https://apiconnect.angelbroking.com/rest/auth/angelbroking/user/v1/loginByPassword', {
                 clientcode: process.env.ANGEL_CLIENT_ID,
                 password: process.env.ANGEL_PASSWORD,
@@ -3253,14 +2669,7 @@ async function fetchAngelPrices() {
         return;
     }
     const open = checkIsMarketOpen();
-    if (!open) {
-        // Fetch only once every 30 seconds when closed to keep the final closing price accurate
-        const now = Date.now();
-        if (fetchAngelPrices.lastClosedFetch && (now - fetchAngelPrices.lastClosedFetch < 30000)) {
-            return;
-        }
-        fetchAngelPrices.lastClosedFetch = now;
-    }
+    if (!open) return;
     if (!angelJwtToken) { await angelLogin(); return; }
     
     fetchAngelPrices.inProgress = true;
@@ -3318,6 +2727,11 @@ async function fetchAngelPrices() {
         }
         const fetched = data?.data?.fetched || [];
         fetched.forEach(item => {
+            if (item.exchFeedTime) {
+                const stamp = Date.parse(item.exchFeedTime + " GMT+0530");
+                if (Number.isFinite(stamp) && Date.now() - stamp > 60000) return;
+            }
+            if (!Number.isFinite(item.ltp) || item.ltp <= 0) return;
             if (item.symbolToken === '26000' && item.ltp) {
                 const prev = marketState['NIFTY50'].realPrice;
                 // Reject sudden index jumps/crashes > 2% in a single tick (only after real history is seeded)
@@ -3325,6 +2739,7 @@ async function fetchAngelPrices() {
                     console.warn(`🚨 [Spot Glitch Guard] Rejected NIFTY50 spike/crash: ${prev} -> ${item.ltp}`);
                 } else {
                     marketState['NIFTY50'].realPrice = item.ltp;
+                    marketState['NIFTY50'].lastQuoteAt = Date.now();
                     if (item.close) marketState['NIFTY50'].close = item.close;
                     console.log(`📡 NIFTY50: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
@@ -3334,6 +2749,7 @@ async function fetchAngelPrices() {
                     console.warn(`🚨 [Spot Glitch Guard] Rejected BANKNIFTY spike/crash: ${prev} -> ${item.ltp}`);
                 } else {
                     marketState['BANKNIFTY'].realPrice = item.ltp;
+                    marketState['BANKNIFTY'].lastQuoteAt = Date.now();
                     if (item.close) marketState['BANKNIFTY'].close = item.close;
                     console.log(`📡 BANKNIFTY: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
@@ -3343,6 +2759,7 @@ async function fetchAngelPrices() {
                     console.warn(`🚨 [Spot Glitch Guard] Rejected SENSEX spike/crash: ${prev} -> ${item.ltp}`);
                 } else {
                     marketState['SENSEX'].realPrice = item.ltp;
+                    marketState['SENSEX'].lastQuoteAt = Date.now();
                     if (item.close) marketState['SENSEX'].close = item.close;
                     console.log(`📡 SENSEX: ₹${item.ltp} (Prev Close: ₹${item.close})`);
                 }
@@ -3375,9 +2792,6 @@ async function fetchAngelPrices() {
     }
 }
 
-angelLogin().then(() => {
-    seedRealHistory().then(() => fetchAngelPrices());
-});
 const priceInterval = setInterval(fetchAngelPrices, 1500);
 const loginInterval = setInterval(angelLogin, 8 * 60 * 60 * 1000);
 
@@ -3446,11 +2860,11 @@ function generateSignalGainz(rsi, prices, symbol, candles = []) {
     const currentHigh = candles && candles.length >= 1 ? candles[candles.length - 1].high : currentClose;
     const prevHigh = candles && candles.length >= 2 ? candles[candles.length - 2].high : prevClose;
     
-    const currentEma9 = ema9[ema9.length - 1];
-    const prevEma9 = ema9[ema9.length - 2];
-    const currentEma20 = ema20[ema20.length - 1];
-    const currentEma21 = ema21[ema21.length - 1];
-    const currentEma50 = ema50[ema50.length - 1];
+    const currentEma9 = ema9;
+    const prevEma9 = calculateEMA(prices.slice(0, -1), 9);
+    const currentEma20 = ema20;
+    const currentEma21 = ema21;
+    const currentEma50 = ema50;
 
     const d = new Date();
     const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
@@ -3542,6 +2956,7 @@ function generateSignal(rsi, prices, symbol) {
 }
 
 async function seedRealHistory() {
+    seedRealHistory.inProgress = true;
     console.log("⏳ Seeding real market history from Angel One...");
     try {
         if (!angelJwtToken) {
@@ -3629,8 +3044,10 @@ async function seedRealHistory() {
                     marketState[symbol].isRealHistorySeeded = true;
                     
                     const basePrice = history[history.length - 1];
-                    marketState[symbol].realPrice = basePrice;
-                    marketState[symbol].currentPrice = basePrice;
+                    if (!marketState[symbol].lastQuoteAt) {
+                        marketState[symbol].realPrice = basePrice;
+                        marketState[symbol].currentPrice = basePrice;
+                    }
                     marketState[symbol].currentCandleOpen = basePrice;
                     marketState[symbol].currentCandleHigh = basePrice;
                     marketState[symbol].currentCandleLow = basePrice;
@@ -3686,12 +3103,12 @@ async function seedRealHistory() {
                             console.log(`🌱 [${symbol}] Seeded REAL 1m history: ${marketState[symbol].history1m.length} candles.`);
                         } else {
                             console.warn(`⚠️ [${symbol}] Real 1m history returned empty, seeding mock 1m history`);
-                            seedMock1mHistory(symbol);
+                            if (!marketState[symbol].history1m.length) seedMock1mHistory(symbol);
                         }
                     } catch (e1m) {
                         clearTimeout(timeoutId1m);
                         console.warn(`⚠️ [${symbol}] Real 1m history fetch failed: ${e1m.message}. Seeding mock 1m history`);
-                        seedMock1mHistory(symbol);
+                        if (!marketState[symbol].history1m.length) seedMock1mHistory(symbol);
                     }
                 } else {
                     checkIfTokenInvalid(response);
@@ -3702,7 +3119,7 @@ async function seedRealHistory() {
                 checkIfTokenInvalid(err);
                 console.warn(`⚠️ [${symbol}] Real history seeding failed, falling back to mock generation: ${err.message}`);
                 marketState[symbol].isRealHistorySeeded = false;
-                seedFallbackHistory(symbol);
+                if (!marketState[symbol].history.length) seedFallbackHistory(symbol);
             }
             
             // Wait 1 second between requests to respect rate limits (max 3/sec)
@@ -3711,8 +3128,10 @@ async function seedRealHistory() {
     } catch (err) {
         console.error("❌ Real history seeding failed entirely, using mock fallback:", err.message);
         for (const symbol in marketState) {
-            seedFallbackHistory(symbol);
+            if (!marketState[symbol].history.length) seedFallbackHistory(symbol);
         }
+    } finally {
+        seedRealHistory.inProgress = false;
     }
 }
 
@@ -3738,9 +3157,6 @@ function seedFallbackHistory(symbol) {
     const history1m = [];
     const candles1m = [];
     let tempPrice1m = basePrice;
-    const nowTimeFallback = new Date();
-    const utcTimeFallback = nowTimeFallback.getTime() + (nowTimeFallback.getTimezoneOffset() * 60000);
-    const istTimeFallback = new Date(utcTimeFallback + (3600000 * 5.5));
 
     for (let i = 0; i < 80; i++) {
         const prevPrice = tempPrice1m;
@@ -3752,10 +3168,7 @@ function seedFallbackHistory(symbol) {
         const high = Math.max(open, close) + Math.random() * (basePrice * 0.0001);
         const low = Math.min(open, close) - Math.random() * (basePrice * 0.0001);
         
-        const candleTime = new Date(istTimeFallback.getTime() - (80 - i) * 60 * 1000);
-        const timeStr = candleTime.toISOString().split('T')[0] + 'T' + 
-                        String(candleTime.getHours()).padStart(2, '0') + ':' + 
-                        String(candleTime.getMinutes()).padStart(2, '0') + ':00';
+        const timeStr = new Date(Date.now() - (80 - i) * 60000).toISOString();
 
         candles1m.push({ time: timeStr, open, high, low, close });
     }
@@ -3779,9 +3192,6 @@ function seedMock1mHistory(symbol) {
     const history1m = [];
     const candles1m = [];
     let tempPrice = basePrice;
-    const nowTimeMock = new Date();
-    const utcTimeMock = nowTimeMock.getTime() + (nowTimeMock.getTimezoneOffset() * 60000);
-    const istTimeMock = new Date(utcTimeMock + (3600000 * 5.5));
 
     for (let i = 0; i < 80; i++) {
         const prevPrice = tempPrice;
@@ -3793,10 +3203,7 @@ function seedMock1mHistory(symbol) {
         const high = Math.max(open, close) + Math.random() * (basePrice * 0.0001);
         const low = Math.min(open, close) - Math.random() * (basePrice * 0.0001);
 
-        const candleTime = new Date(istTimeMock.getTime() - (80 - i) * 60 * 1000);
-        const timeStr = candleTime.toISOString().split('T')[0] + 'T' + 
-                        String(candleTime.getHours()).padStart(2, '0') + ':' + 
-                        String(candleTime.getMinutes()).padStart(2, '0') + ':00';
+        const timeStr = new Date(Date.now() - (80 - i) * 60000).toISOString();
 
         candles1m.push({ time: timeStr, open, high, low, close });
     }
@@ -3811,49 +3218,63 @@ for (const symbol in marketState) {
 // ============================================================
 // 🌐 WEBSOCKET
 // ============================================================
-function checkIsMarketOpen() {
-    const d = new Date();
-    const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
-    const ist = new Date(utc + (3600000 * 5.5));
-    
-    const day = ist.getDay(); // 0 = Sunday, 6 = Saturday
-    if (day === 0 || day === 6) return false;
-    
-    // Format date as YYYY-MM-DD in IST
-    const yyyy = ist.getFullYear();
-    const mm = String(ist.getMonth() + 1).padStart(2, '0');
-    const dd = String(ist.getDate()).padStart(2, '0');
-    const dateString = `${yyyy}-${mm}-${dd}`;
-    
-    // NSE Holidays 2026 List
-    const holidays = [
-        "2026-01-26", // Republic Day
-        "2026-03-03", // Holi
-        "2026-03-26", // Shri Ram Navami
-        "2026-03-31", // Shri Mahavir Jayanti
-        "2026-04-03", // Good Friday
-        "2026-04-14", // Ambedkar Jayanti
-        "2026-05-01", // Maharashtra Day
-        "2026-05-28", // Bakri Id
-        "2026-06-26", // Muharram
-        "2026-09-14", // Ganesh Chaturthi
-        "2026-10-02", // Gandhi Jayanti
-        "2026-10-20", // Dussehra
-        "2026-11-10", // Diwali-Balipratipada
-        "2026-11-24", // Prakash Gurpurb Sri Guru Nanak Dev
-        "2026-12-25"  // Christmas
-    ];
-    
-    if (holidays.includes(dateString)) return false;
-    
-    const hours = ist.getHours();
-    const minutes = ist.getMinutes();
-    const timeVal = hours * 100 + minutes; // e.g. 9:15 -> 915, 15:30 -> 1530
-    
-    return timeVal >= 915 && timeVal <= 1530;
+function checkIsMarketOpen(d = new Date()) {
+    const ist = new Date(d.getTime() + 19800000);
+    const minute = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+    return isExchangeDay(ist) && minute >= 555 && minute < 930;
 }
 
-const SIMULATE_CLOSED_MARKET = process.env.SIMULATE_CLOSED_MARKET === "true";
+function isExchangeDay(ist) {
+    return ist.getUTCDay() !== 0 && ist.getUTCDay() !== 6 && !exchangeHolidays.has(ist.toISOString().slice(0, 10));
+}
+
+// A paper expiry uses the last observed spot before 15:30 IST. Retain closes so
+// restarting the server can finish settlement without using a later simulated spot.
+const expiryClosesPath = path.join(__dirname, 'paper_expiry_closes.json');
+let expiryCloses = {};
+if (fs.existsSync(expiryClosesPath)) {
+    try { expiryCloses = JSON.parse(fs.readFileSync(expiryClosesPath, 'utf8')); }
+    catch (err) { console.error("Cannot read paper expiry closes:", err.message); }
+}
+
+function recordPaperClose(previousTick, now) {
+    if (!previousTick || now - previousTick > 60000) return;
+    const cutoff = new Date(now);
+    cutoff.setUTCHours(10, 0, 0, 0);
+    const time = cutoff.getTime();
+    if (previousTick >= time || now < time || expiryCloses[time]) return;
+    expiryCloses[time] = Object.fromEntries(Object.entries(marketState).map(([name, state]) => [name, state.currentPrice]));
+    try {
+        fs.writeFileSync(expiryClosesPath + '.tmp', JSON.stringify(expiryCloses));
+        fs.renameSync(expiryClosesPath + '.tmp', expiryClosesPath);
+    } catch (err) { console.error("Cannot save paper expiry close:", err.message); }
+}
+
+let checkingSettlements = false;
+setInterval(async () => {
+    if (checkingSettlements || !Object.keys(expiryCloses).length) return;
+    checkingSettlements = true;
+    try {
+        const positions = new Map();
+        for (const row of localDb.readDb().portfolio || []) {
+            const parsed = parseOptionSymbol(row.symbol);
+            if (!parsed) continue;
+            const close = expiryCloses[expiryCutoff(parsed.scripExpiry)];
+            const spot = close?.[parsed.scripName === 'NIFTY' ? 'NIFTY50' : parsed.scripName];
+            if (!(spot > 0)) continue;
+            const key = JSON.stringify([row.user_id, row.symbol]);
+            const intrinsic = parsed.type === 'CE' ? spot - Number(parsed.strike) : Number(parsed.strike) - spot;
+            const holding = positions.get(key) || { user: row.user_id, symbol: row.symbol, quantity: 0,
+                settlement: Number(Math.max(0, intrinsic).toFixed(2)) };
+            holding.quantity += Number(row.quantity);
+            positions.set(key, holding);
+        }
+        for (const pos of positions.values()) {
+            if (pos.quantity > 0) await sellPaperOrder(pos.user, pos, undefined, pos.settlement);
+        }
+    } catch (err) { console.error("Paper expiry settlement failed:", err.message); }
+    finally { checkingSettlements = false; }
+}, 30000);
 
 let lastSeededDate = null;
 let lastSeedingAttemptTime = 0;
@@ -3861,6 +3282,7 @@ let lastSeedingAttemptTime = 0;
 const globalUpdateInterval = setInterval(async () => {
     const updates = {};
     const open = checkIsMarketOpen();
+    recordPaperClose(marketState.NIFTY50.tickAt, Date.now());
     
     // Automatic Daily Re-seeding logic
     if (open) {
@@ -3875,23 +3297,19 @@ const globalUpdateInterval = setInterval(async () => {
             
             // Reset morning range metrics for all indices
             for (const sym in marketState) {
-                marketState[sym].history1m = [];
-                marketState[sym].candles1m = [];
+                marketState[sym].isRealHistorySeeded = false;
                 marketState[sym].firstCandle1mHigh = null;
                 marketState[sym].firstCandle1mLow = null;
                 marketState[sym].morningTradesCount = 0;
                 marketState[sym].morningHasPosition = false;
             }
 
-            // Run in background without blocking the main tick loop
-            seedRealHistory().catch(err => {
-                console.error("❌ Automatic daily re-seeding failed:", err.message);
-            });
+
         }
     }
 
     // Self-healing: if login succeeded but real history hasn't been seeded yet, seed it!
-    if (angelJwtToken && (Date.now() - lastSeedingAttemptTime > 30000)) {
+    if (open && angelJwtToken && !seedRealHistory.inProgress && (Date.now() - lastSeedingAttemptTime > 30000)) {
         let needsSeeding = false;
         for (const symbol in marketState) {
             if (!marketState[symbol].isRealHistorySeeded) {
@@ -3911,28 +3329,16 @@ const globalUpdateInterval = setInterval(async () => {
     for (const symbol in marketState) {
         const base = marketState[symbol].realPrice;
         
-        let price;
-        if (open) {
-            price = base;
-            marketState[symbol].currentDrift = 0;
-        } else {
-            if (SIMULATE_CLOSED_MARKET) {
-                const maxDrift = base * 0.001;
-                const step = base * 0.00003;
-                let drift = marketState[symbol].currentDrift || 0;
-                drift += (Math.random() - 0.5) * step;
-                if (Math.abs(drift) > maxDrift) {
-                    drift = Math.sign(drift) * maxDrift;
-                }
-                marketState[symbol].currentDrift = drift;
-                price = base + drift;
-            } else {
-                price = base;
-                marketState[symbol].currentDrift = 0;
-            }
-        }
-        marketState[symbol].currentPrice = price;
-        
+        const state = marketState[symbol];
+        state.tickAt = Date.now();
+        state.live = open && state.tickAt - (state.lastQuoteAt || 0) < 8000;
+        const maxDrift = base * 0.001;
+        const step = base * 0.00003;
+        const drift = (state.currentDrift || 0) + (Math.random() - 0.5) * step;
+        state.currentDrift = state.live ? 0 : Math.max(-maxDrift, Math.min(maxDrift, drift));
+        const price = Number((base + state.currentDrift).toFixed(2));
+        state.currentPrice = price;
+
         // Calculate current IST time & minute blocks for clock-precise candle boundaries
         const nowTimeLive = new Date();
         const utcTimeLive = nowTimeLive.getTime() + (nowTimeLive.getTimezoneOffset() * 60000);
@@ -4002,9 +3408,7 @@ const globalUpdateInterval = setInterval(async () => {
             const lowVal1m = curState.currentCandleLow1m;
             const closeVal1m = price;
             
-            const timeStrLive = istTimeLive.toISOString().split('T')[0] + 'T' + 
-                                String(istTimeLive.getHours()).padStart(2, '0') + ':' + 
-                                String(istTimeLive.getMinutes()).padStart(2, '0') + ':00';
+            const timeStrLive = new Date(Math.floor(Date.now() / 60000) * 60000 - 60000 + 19800000).toISOString().slice(0, 19) + '+05:30';
 
             curState.candles1m = curState.candles1m || [];
             curState.candles1m.push({ 
@@ -4035,23 +3439,17 @@ const globalUpdateInterval = setInterval(async () => {
         let targetPct5ema = 20;
         let slPct5ema = 15;
 
-        if (open) {
+        {
             signal = generateSignal(rsi, activeHistory, symbol);
-            signalGainz = generateSignalGainz(rsi, activeHistory, symbol);
+            signalGainz = generateSignalGainz(rsi, activeHistory, symbol, curState.candles);
 
             // Compute indicators needed for 5EMA family
             if (curState.history.length >= 5 && curState.candles.length >= 1) {
-                const ema5Arr = calculateEMA(curState.history, 5);
-                const ema9Arr = calculateEMA(curState.history, 9);
-                const ema21Arr = calculateEMA(curState.history, 21);
-                const ema50Arr = calculateEMA(curState.history, 50);
-                const atrArr = calculateATR(curState.candles || [], 14);
-
-                const ema5 = ema5Arr[ema5Arr.length - 1];
-                const ema9 = ema9Arr[ema9Arr.length - 1];
-                const ema21 = ema21Arr[ema21Arr.length - 1];
-                const ema50 = ema50Arr[ema50Arr.length - 1];
-                const activeAtr = atrArr[atrArr.length - 1] || (symbol === "BANKNIFTY" ? 45 : (symbol === "SENSEX" ? 50 : 15));
+                const ema5 = calculateEMA(curState.history, 5);
+                const ema9 = calculateEMA(curState.history, 9);
+                const ema21 = calculateEMA(curState.history, 21);
+                const ema50 = calculateEMA(curState.history, 50);
+                const activeAtr = calculateATR(curState.candles, 14) || (symbol === "BANKNIFTY" ? 45 : (symbol === "SENSEX" ? 50 : 15));
 
                 const lastCandle = curState.candles[curState.candles.length - 1];
 
@@ -4189,10 +3587,6 @@ const globalUpdateInterval = setInterval(async () => {
                     }
                 }
             }
-        } else {
-            // Reset temporary alerts when market is closed
-            curState.pullbackCeAlert = false;
-            curState.pullbackPeAlert = false;
         }
 
         curState.lastRsi = rsi;
@@ -4301,6 +3695,9 @@ const globalUpdateInterval = setInterval(async () => {
             rsi: curState.lastRsi.toFixed(2), 
             signal: curState.lastSignal,
             isMarketOpen: open,
+            paperTradingAvailable: true,
+            dataSource: usingLivePrices(symbol) ? "live" : "simulated",
+            expiries: activeExpiries(symbol),
             ema9: ema9.toFixed(2),
             ema21: ema21.toFixed(2),
             prevEma9: prevEma9.toFixed(2),
@@ -4369,6 +3766,9 @@ wss.on('connection', (ws) => {
             rsi: curState.lastRsi.toFixed(2),
             signal: curState.lastSignal,
             isMarketOpen: open,
+            paperTradingAvailable: true,
+            dataSource: usingLivePrices(symbol) ? "live" : "simulated",
+            expiries: activeExpiries(symbol),
             ema9: ema9.toFixed(2),
             ema21: ema21.toFixed(2),
             prevEma9: prevEma9.toFixed(2),
@@ -4396,7 +3796,7 @@ wss.on('connection', (ws) => {
 
 // Graceful shutdown
 const gracefulShutdown = (signal) => {
-    console.log(`\nReceived ${signal}. Shutting down SecureTrade backend...`);
+    console.log(`\\nReceived ${signal}. Shutting down MarketX backend...`);
     
     // Clear intervals
     if (typeof priceInterval !== 'undefined') clearInterval(priceInterval);
@@ -4448,21 +3848,8 @@ function parseDteFromSymbol(symbol, candleTime = null) {
     const parsed = parseOptionSymbol(symbol);
     if (!parsed) return 1;
     
-    const cleanExpiry = parsed.scripExpiry; // e.g. "21JUL2026"
-    const day = cleanExpiry.substring(0, 2);
-    const monthStr = cleanExpiry.substring(2, 5);
-    const year = cleanExpiry.substring(5, 9);
-    
-    const months = {
-        JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
-        JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11
-    };
-    
-    const month = months[monthStr.toUpperCase()] || 0;
-    // Expiry cutoff is 3:30 PM (15:30) on expiry day
-    const expiryTime = new Date(parseInt(year), month, parseInt(day), 15, 30, 0);
+    const expiryTime = new Date(expiryCutoff(parsed.scripExpiry));
     const today = candleTime ? new Date(candleTime * 1000) : new Date();
-    
     const diffMs = expiryTime.getTime() - today.getTime();
     if (diffMs <= 0) return 0.001; // Expired or past 3:30 PM
     

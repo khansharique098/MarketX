@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
@@ -15,7 +16,7 @@ import { TrendingUp, Award, User, Bell, Activity, Target, Zap, Gauge } from "luc
 export default function DashboardPage() {
   const { token, balance, theme, toggleTheme } = useAuth();
   const router = useRouter();
-  const { marketData, selectedSymbol, setSelectedSymbol, isAutoTradeActive, toggleAutoTrade, isZeroHeroActive, toggleZeroHero, botStatus, isMarketOpen, strategyMode, setStrategyMode, targetMode, setTargetMode, requestNotificationPermission, triggerTestNotification } = useMarket();
+  const { marketData, selectedSymbol, setSelectedSymbol, isAutoTradeActive, toggleAutoTrade, isZeroHeroActive, toggleZeroHero, botStatus, paperTradingAvailable, strategyMode, setStrategyMode, targetMode, setTargetMode, requestNotificationPermission, triggerTestNotification } = useMarket();
   const [chartSymbol, setChartSymbol] = useState<string | null>(null);
   const [referralData, setReferralData] = useState<{ referralCode: string; daysEarned: number; referredCount: number; unpaidInvoice: number; dailyProfit: number; referredBy: string | null } | null>(null);
   const [paymentUtr, setPaymentUtr] = useState("");
@@ -45,7 +46,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (token) {
-      fetch("https://securetrade-n3qh.onrender.com/api/referrals", {
+      fetch(`${API_BASE}/api/referrals`, {
         headers: { Authorization: `Bearer ${token}` }
       })
       .then(res => res.json())
@@ -77,7 +78,7 @@ export default function DashboardPage() {
       return;
     }
 
-    fetch("https://securetrade-n3qh.onrender.com/api/balance", {
+    fetch(`${API_BASE}/api/balance`, {
       headers: { Authorization: `Bearer ${token}` }
     })
     .then(res => res.json())
@@ -170,7 +171,7 @@ export default function DashboardPage() {
 
     setVerifyLoading(true);
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/user/request-otp", {
+      const res = await fetch(`${API_BASE}/api/user/request-otp`, {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",
@@ -216,7 +217,7 @@ export default function DashboardPage() {
       formData.append("panFile", panFile);
       formData.append("aadhaarFile", aadhaarFile);
 
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/user/verify-documents", {
+      const res = await fetch(`${API_BASE}/api/user/verify-documents`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`
@@ -452,7 +453,7 @@ export default function DashboardPage() {
 
             {payMode === "commission" ? (
               <p className="text-xs text-slate-500 font-semibold leading-relaxed">
-                Bhai, aapka daily profit **₹2,000 threshold** cross kar gaya hai! SecureTrade profit-sharing model ke according 10% flat commission charge lag gaya hai. 
+                Bhai, aapka daily profit **₹2,000 threshold** cross kar gaya hai! MarketX profit-sharing model ke according 10% flat commission charge lag gaya hai. 
                 Aage ki signals aur trading unlock karne ke liye ye invoice clear/pay karein.
               </p>
             ) : (
@@ -533,7 +534,7 @@ export default function DashboardPage() {
                   disabled={paymentUtr.length !== 12}
                   onClick={async () => {
                     try {
-                      const res = await fetch("https://securetrade-n3qh.onrender.com/api/pay-request", {
+                      const res = await fetch(`${API_BASE}/api/pay-request`, {
                         method: "POST",
                         headers: { 
                           "Content-Type": "application/json",
@@ -643,7 +644,7 @@ export default function DashboardPage() {
                   disabled={rechargeUtr.length !== 12}
                   onClick={async () => {
                     try {
-                      const res = await fetch("https://securetrade-n3qh.onrender.com/api/pay-request", {
+                      const res = await fetch(`${API_BASE}/api/pay-request`, {
                         method: "POST",
                         headers: { 
                           "Content-Type": "application/json",
@@ -679,15 +680,13 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* ── TOP HEADER / NAVBAR (SecureTrade Design) ── */}
+      {/* ── TOP HEADER / NAVBAR (MarketX Design) ── */}
       <div className="bg-white dark:bg-zinc-950 border-b border-slate-200 dark:border-zinc-850 px-4 py-3 flex items-center justify-between gap-4 flex-wrap sticky top-0 z-30 shadow-xs transition-colors">
         
         {/* App Logo */}
         <div className="flex items-center gap-2">
-          <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center font-black text-base text-white shadow-md shadow-blue-105">ST</div>
-          <span className="font-extrabold text-slate-800 dark:text-zinc-100 text-lg hidden sm:block">
-            Secure<span className="text-blue-600 font-black">Trade</span>
-          </span>
+          <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center font-black text-base text-white shadow-md shadow-blue-105">MX</div>
+          <span className="font-extrabold text-slate-800 dark:text-zinc-100 text-lg hidden sm:block">\n            Market<span className="text-blue-600 font-black">X</span>\n          </span>
         </div>
 
         {/* Real-time Market Indices with Chart trigger buttons */}
@@ -886,7 +885,7 @@ export default function DashboardPage() {
             onClick={async () => {
               setShowGlitchNotice(false);
               try {
-                await fetch("https://securetrade-n3qh.onrender.com/api/dismiss-glitch-notice", {
+                await fetch(`${API_BASE}/api/dismiss-glitch-notice`, {
                   method: "POST",
                   headers: { Authorization: `Bearer ${token}` }
                 });
@@ -900,11 +899,13 @@ export default function DashboardPage() {
       )}
 
       {/* ── MARKET CLOSED NOTIFICATION BANNER ── */}
-      {!isMarketOpen && (
+      {paperTradingAvailable && (
         <div className="bg-red-50 border-b border-red-200 px-4 py-2.5 flex items-center justify-center gap-2">
           <div className="w-2 h-2 bg-red-500 rounded-full animate-ping shrink-0" />
           <p className="text-xs text-red-700 font-extrabold uppercase tracking-wider text-center leading-relaxed">
-            Market is Closed (Closed: Mon-Fri after 3:30 PM & Weekends). Running in practice sandbox mode with simulated live rates.
+            {marketData[selectedSymbol]?.dataSource === "live"
+              ? "MARKETX — LIVE MARKET DATA | PAPER TRADING ACTIVE"
+              : "MARKETX — 24/7 PAPER TRADING | SIMULATED MARKET DATA"}
           </p>
         </div>
       )}
@@ -949,7 +950,7 @@ export default function DashboardPage() {
                       onClick={async () => {
                         if (!inputReferral) return;
                         try {
-                          const res = await fetch("https://securetrade-n3qh.onrender.com/api/referrals/apply", {
+                          const res = await fetch(`${API_BASE}/api/referrals/apply`, {
                             method: "POST",
                             headers: {
                               "Content-Type": "application/json",
@@ -960,7 +961,7 @@ export default function DashboardPage() {
                           const data = await res.json();
                           if (res.ok) {
                             alert(data.message || "Referral code applied successfully! 🎉");
-                            const refRes = await fetch("https://securetrade-n3qh.onrender.com/api/referrals", {
+                            const refRes = await fetch(`${API_BASE}/api/referrals`, {
                               headers: { "Authorization": `Bearer ${token}` }
                             });
                             const refData = await refRes.json();
@@ -1022,7 +1023,7 @@ export default function DashboardPage() {
 
       </div>
 
-      {/* ── CHART MODAL (Light Theme SecureTrade style) ── */}
+      {/* ── CHART MODAL (Light Theme MarketX style) ── */}
       {chartSymbol && (
         <>
           {/* Blur backdrop */}
@@ -1159,3 +1160,4 @@ export default function DashboardPage() {
     </div>
   );
 }
+

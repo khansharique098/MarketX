@@ -25,13 +25,13 @@ export async function POST(request: Request) {
     let mailOptions;
     if (otpCode) {
       mailOptions = {
-        from: `"SecureTrade Verification" <${smtpUser}>`,
+        from: `"MarketX Verification" <${smtpUser}>`,
         to: toEmail,
-        subject: 'SecureTrade Registration - Email Verification OTP 🔐',
+        subject: 'MarketX Registration - Email Verification OTP 🔐',
         html: `
           <div style="font-family: sans-serif; padding: 20px; color: #1e293b;">
-              <h2 style="color: #2563eb;">SecureTrade Registration</h2>
-              <p>Bhai, thank you for signing up on SecureTrade! Please use the following One-Time Password (OTP) to complete your registration:</p>
+              <h2 style="color: #2563eb;">MarketX Registration</h2>
+              <p>Bhai, thank you for signing up on MarketX! Please use the following One-Time Password (OTP) to complete your registration:</p>
               <div style="font-size: 24px; font-weight: bold; background: #f1f5f9; padding: 15px; text-align: center; border-radius: 8px; margin: 20px 0; color: #0f172a; letter-spacing: 4px;">
                   ${otpCode}
               </div>
@@ -41,12 +41,12 @@ export async function POST(request: Request) {
       };
     } else {
       mailOptions = {
-        from: `"SecureTrade Alerts" <${smtpUser}>`,
+        from: `"MarketX Alerts" <${smtpUser}>`,
         to: toEmail,
-        subject: 'SecureTrade Trading Alert 📈🔔',
+        subject: 'MarketX Trading Alert 📈🔔',
         html: `
           <div style="font-family: sans-serif; padding: 20px; color: #1e293b; border: 1px solid #e2e8f0; border-radius: 12px; background: #f8fafc; max-width: 500px;">
-              <h2 style="color: #2563eb; margin-top: 0;">SecureTrade Alert 📈</h2>
+              <h2 style="color: #2563eb; margin-top: 0;">MarketX Alert 📈</h2>
               <div style="font-size: 15px; line-height: 1.6; background: #ffffff; padding: 15px; border-radius: 8px; border-left: 4px solid #2563eb; color: #0f172a; margin: 15px 0; font-weight: 500;">
                   ${message}
               </div>
@@ -66,3 +66,4 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
+

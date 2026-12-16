@@ -1,4 +1,4 @@
-# 📚 SecureTrade Pro - Complete Project Notes
+# 📚 MarketX Pro - Complete Project Notes
 ## (1 June 2026 - 2 June 2026)
 
 ---
@@ -14,7 +14,7 @@ Ek **Angel One jaisa Paper Trading App** banana jisme:
 
 ## 🏗️ PROJECT STRUCTURE
 ```
-SecureTrade/
+MarketX/
 ├── frontend/          (Next.js - Jo user dekhta hai)
 │   └── src/
 │       ├── app/
@@ -403,7 +403,7 @@ const loginInterval = setInterval(angelLogin, 8 * 60 * 60 * 1000);
 
 // Graceful shutdown function jo saare resources release karegi
 const gracefulShutdown = (signal) => {
-    console.log(`\nReceived ${signal}. Shutting down SecureTrade backend...`);
+    console.log(`\nReceived ${signal}. Shutting down MarketX backend...`);
     
     // 1. Background intervals ko cancel karo
     if (typeof priceInterval !== 'undefined') clearInterval(priceInterval);
@@ -729,7 +729,7 @@ Bhai, aaj humne options prices ke freeze/lag hone ki problem aur indicators (RSI
 - **Problem**:
   Jab WebSocket stream message har 1 second me aata hai, toh active position check me `/api/option-ltp` fetch request trigger hoti hai. Agar network call pending rehti thi, toh agla tick check bina check kiye ek aur fetch fire kar deta tha. Is asynchrounous race condition se requests ka pile-up lag jata tha, browser ke channels overload ho jate the, aur website freeze/hang ho jati thi.
 - **Fix**:
-  Humne client-side context state [MarketContext.tsx](file:///C:/SecureTrade/frontend/src/context/MarketContext.tsx) me `fetchingOptionRef` lagaya hai. Ab jab ek request trigger hoti hai, toh tab tak dusri request bypass ho jayegi jab tak pehli fetch respond na kar de. Sath hi target timestamp ko start me set kiya. Is se overlapping network request hang completely khatam ho gaya!
+  Humne client-side context state [MarketContext.tsx](./frontend/src/context/MarketContext.tsx) me `fetchingOptionRef` lagaya hai. Ab jab ek request trigger hoti hai, toh tab tak dusri request bypass ho jayegi jab tak pehli fetch respond na kar de. Sath hi target timestamp ko start me set kiya. Is se overlapping network request hang completely khatam ho gaya!
 - **Code Change**:
   ```typescript
   if (Date.now() - lastOptionFetchTime.current >= 3000 && !fetchingOptionRef.current) {
@@ -792,7 +792,7 @@ Bhai, aaj humne options prices ke freeze/lag hone ki problem aur indicators (RSI
   User ko chart par option price aur positions list me different rates dikh rahe the (jaise chart par ₹157 aur positions me ₹174.50).
   Iska reason ye tha ki `TradingChart.tsx` client-side par options ke prices ko pure Black-Scholes formula se calculate karta tha using a fixed IV of `0.13` (which resulted in ₹157). Jabki Positions Panel aur Order Execution actual broker (Angel One API) se quote fetch karte the (which was ₹174.50).
 - **Fix**:
-  Humne [TradingChart.tsx](file:///C:/SecureTrade/frontend/src/components/TradingChart.tsx) me `realLtp` state add kiya. Jab user option chart open karta hai, toh chart component har 3 seconds me `/api/option-ltp` se real LTP pull karta hai aur use target price set karta hai. Agar API call fail ho jaye, tabhi wo client-side Black-Scholes calculation par fallback karta hai.
+  Humne [TradingChart.tsx](./frontend/src/components/TradingChart.tsx) me `realLtp` state add kiya. Jab user option chart open karta hai, toh chart component har 3 seconds me `/api/option-ltp` se real LTP pull karta hai aur use target price set karta hai. Agar API call fail ho jaye, tabhi wo client-side Black-Scholes calculation par fallback karta hai.
 - **Code Change inside `TradingChart.tsx`**:
   ```typescript
   const [realLtp, setRealLtp] = useState<number | null>(null);
@@ -862,7 +862,7 @@ Bhai, ab humne Options Chain bottom order drawer ko fully dynamic bana diya hai,
   Active trade monitor karte waqt `/api/option-ltp` fetch rate-limit hone par price temporary theoretical calculation par fallback kar jata tha.
   Is temporary calculation gap ki wajah se price jump ho kar fake Target (+50%) ya fake Stop-Loss (-25%) touch kar deta tha aur position automatically exit ho jati thi.
 - **Fix**:
-  Humne client-side [MarketContext.tsx](file:///C:/SecureTrade/frontend/src/context/MarketContext.tsx) me update kiya hai.
+  Humne client-side [MarketContext.tsx](./frontend/src/context/MarketContext.tsx) me update kiya hai.
   - Signal check/generation me agar market open hai aur real price fetch fail hota hai, toh hum signal trigger **nahi** karenge taaki user ko kisi galat price par recommendation pop-up na aaye.
   - Active trade tracking me agar live price fetch temporary fail hota hai, toh price ko theoretical calculations par revert karne ke bajaye **last known real premium price** (`lastOptionPremium.current`) par hold karke rakhenge. Isse rate limits ki wajah se trade fake exit hogi.
 

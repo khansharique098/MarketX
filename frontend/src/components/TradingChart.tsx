@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE } from "@/lib/backend";
 import { useEffect, useRef, useState } from "react";
 import { createChart, ColorType, CandlestickSeries, LineSeries, createSeriesMarkers } from "lightweight-charts";
 import { useMarket } from "@/context/MarketContext";
@@ -292,7 +293,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     low: number;
     close: number;
   } | null>(null);
-  const { marketData, selectedSymbol, activeBotTrade, isMarketOpen } = useMarket();
+  const { marketData, selectedSymbol, activeBotTrade, paperTradingAvailable } = useMarket();
   const activeSymbol = customSymbol || selectedSymbol;
   const isIndex = activeSymbol === "NIFTY50" || activeSymbol === "SENSEX" || activeSymbol === "BANKNIFTY";
   
@@ -324,7 +325,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     let active = true;
     const loadHistoricalCandles = async () => {
       try {
-        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/historical-candles?symbol=${activeSymbol}&timeframe=${timeframe}&range=${range}`);
+        const res = await fetch(`${API_BASE}/api/historical-candles?symbol=${activeSymbol}&timeframe=${timeframe}&range=${range}`);
         if (!res.ok) throw new Error("API request failed");
         const data = await res.json();
         if (active && data && Array.isArray(data) && data.length > 0) {
@@ -389,7 +390,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
     let active = true;
     const fetchLtp = async () => {
       try {
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/option-ltp", {
+        const res = await fetch(`${API_BASE}/api/option-ltp`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbol: activeSymbol })
@@ -746,7 +747,7 @@ export default function TradingChart({ customSymbol, onMarketUpdate }: TradingCh
       lastRangeRef.current = chartData.range;
       lastChartTypeRef.current = chartType;
     } else {
-      if (!isNaN(currentPrice) && currentPrice > 0 && isMarketOpen) {
+      if (!isNaN(currentPrice) && currentPrice > 0 && paperTradingAvailable) {
         const intervalSeconds = range === "1M" ? 86400 : timeframe * 60;
         const shift = getLocalToISTShift();
         const barTime = Math.floor(Math.floor((Date.now() / 1000) + shift) / intervalSeconds) * intervalSeconds;

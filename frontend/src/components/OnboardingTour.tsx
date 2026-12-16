@@ -17,7 +17,7 @@ export default function OnboardingTour() {
 
   const TOUR_STEPS: TourStep[] = [
     {
-      title: "Welcome to SecureTrade! 🚀",
+      title: "Welcome to MarketX! 🚀",
       description: "Chalo bhai, ek quick game-style tutorial se terminal ke saare important buttons aur controls ko samajhte hain! Click next to start.",
       position: "center"
     },
@@ -254,3 +254,4 @@ export default function OnboardingTour() {
     </button>
   );
 }
+

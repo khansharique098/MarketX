@@ -1,4 +1,4 @@
-# SecureTrade v2.0 Walkthrough 🚀
+# MarketX v2.0 Walkthrough 🚀
 
 We successfully transformed our single-page application into a **Pro Trading Terminal** that mimics the layout and capabilities of enterprise apps like Angel One.
 

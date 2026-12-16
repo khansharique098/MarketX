@@ -1,4 +1,6 @@
 "use client";
+import { expiryCutoff } from "@/lib/expiry";
+import { API_BASE } from "@/lib/backend";
 import { useState, useMemo, useRef, useEffect, memo } from "react";
 import { useMarket } from "@/context/MarketContext";
 import { useAuth } from "@/context/AuthContext";
@@ -9,106 +11,6 @@ const SYMBOL_CONFIG: Record<string, { step: number; lotSize: number; iv: number 
   BANKNIFTY: { step: 100, lotSize: 30,  iv: 0.16 },
   SENSEX:    { step: 100, lotSize: 20,  iv: 0.13 },
 };
-
-function getLastTuesdayOfMonth(year: number, month: number): Date {
-  const date = new Date(year, month + 1, 0); // Last day of month
-  const day = date.getDay();
-  const diff = (day - 2 + 7) % 7;
-  date.setDate(date.getDate() - diff);
-  date.setHours(15, 30, 0, 0);
-  return date;
-}
-
-function getBankNiftyExpiries(): { label: string; dte: number; type: "W" | "M" }[] {
-  const today = new Date();
-  const expiries = [];
-  let currentMonth = today.getMonth();
-  let currentYear = today.getFullYear();
-  
-  for (let i = 0; i < 4; i++) {
-    let lastTuesday = getLastTuesdayOfMonth(currentYear, currentMonth);
-    const isToday = today.getDate() === lastTuesday.getDate() && today.getMonth() === lastTuesday.getMonth();
-    const isPastCutoff = isToday && (today.getHours() * 100 + today.getMinutes() > 1530);
-    
-    if (today.getTime() > lastTuesday.getTime() || isPastCutoff) {
-      currentMonth++;
-      if (currentMonth > 11) {
-        currentMonth = 0;
-        currentYear++;
-      }
-      lastTuesday = getLastTuesdayOfMonth(currentYear, currentMonth);
-    }
-    
-    const diffTime = lastTuesday.getTime() - today.getTime();
-    const dte = Math.max(1, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-    const label = lastTuesday.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }).toUpperCase();
-    
-    expiries.push({
-      label,
-      dte,
-      type: "M" as const
-    });
-    
-    currentMonth++;
-    if (currentMonth > 11) {
-      currentMonth = 0;
-      currentYear++;
-    }
-  }
-  return expiries;
-}
-
-function getWeeklyExpiries(symbol: string): { label: string; dte: number; type: "W" | "M" }[] {
-  const today = new Date();
-  const day = today.getDay();
-  const targetDay = symbol === "SENSEX" ? 4 : (symbol === "BANKNIFTY" ? 3 : 2); // SENSEX=Thursday(4), BANKNIFTY=Wednesday(3), NIFTY50=Tuesday(2)
-  
-  const expiries = [];
-  const diff = targetDay - day;
-  const daysToFirst = diff < 0 ? diff + 7 : diff;
-  
-  let startOffset = 0;
-  if (diff === 0) {
-    const hours = today.getHours();
-    const minutes = today.getMinutes();
-    if (hours * 100 + minutes > 1530) {
-      startOffset = 7;
-    }
-  }
-
-  for (let i = 0; i < 4; i++) {
-    const daysTo = daysToFirst + i * 7 + startOffset;
-    const expiry = new Date(today);
-    expiry.setDate(today.getDate() + daysTo);
-    const label = expiry.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }).toUpperCase();
-    
-    // Monthly checking: if next week goes to new month, it is monthly expiry
-    const nextWeek = new Date(expiry);
-    nextWeek.setDate(expiry.getDate() + 7);
-    const isMonthly = nextWeek.getMonth() !== expiry.getMonth();
-    
-    let dteVal = daysTo;
-    if (daysTo === 0) {
-      const expiryTime = new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate(), 15, 30, 0);
-      const diffMs = expiryTime.getTime() - today.getTime();
-      dteVal = diffMs > 0 ? (diffMs / (1000 * 60 * 60 * 24)) : 0.001;
-    }
-
-    expiries.push({
-      label,
-      dte: Math.max(0.001, dteVal),
-      type: isMonthly ? ("M" as const) : ("W" as const)
-    });
-  }
-  return expiries;
-}
-
-function getExpiryDates(symbol: string): { label: string; dte: number; type: "W" | "M" }[] {
-  if (symbol === "BANKNIFTY") {
-    return getBankNiftyExpiries();
-  }
-  return getWeeklyExpiries(symbol);
-}
 
 // Standard Normal Cumulative Distribution Function approximation
 const stdNormalCDF = (x: number): number => {
@@ -157,9 +59,19 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
   const [searchQuery, setSearchQuery] = useState("");
   const [liveQuotes, setLiveQuotes] = useState<Record<number, { CE: number | null; PE: number | null }>>({});
 
-  const expiryDates = useMemo(() => getExpiryDates(selectedSymbol), [selectedSymbol]);
+  const expiryDates = (marketData[selectedSymbol]?.expiries || []).slice(0, 4).map(label => {
+    const cutoff = expiryCutoff(label);
+    const nextWeek = new Date(cutoff + 7 * 86400000);
+    return { label, dte: Math.max(0.001, (cutoff - Date.now()) / 86400000),
+      type: selectedSymbol === "BANKNIFTY" || nextWeek.getUTCMonth() !== new Date(cutoff).getUTCMonth() ? "M" : "W" };
+  });
   const [selectedExpiryIdx, setSelectedExpiryIdx] = useState(0);
-  const { label: expiryLabel, dte } = expiryDates[selectedExpiryIdx] || expiryDates[0];
+  const { label: expiryLabel, dte } = expiryDates[selectedExpiryIdx] || expiryDates[0] || { label: "", dte: 1 };
+
+  useEffect(() => {
+    setSelected(null);
+    setSelectedLtpDetails(null);
+  }, [selectedSymbol, expiryLabel]);
 
   const orderRef = useRef<HTMLDivElement>(null);
   const submittingRef = useRef(false);
@@ -236,7 +148,8 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
 
   useEffect(() => {
     const strikesArray = JSON.parse(visibleStrikesKey);
-    if (strikesArray.length === 0) return;
+    setLiveQuotes({});
+    if (!expiryLabel || strikesArray.length === 0) return;
     
     let active = true;
     let isFetching = false;
@@ -244,7 +157,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
       if (isFetching) return;
       isFetching = true;
       try {
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/options-chain/quotes", {
+        const res = await fetch(`${API_BASE}/api/options-chain/quotes`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -272,8 +185,8 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
   }, [selectedSymbol, expiryLabel, visibleStrikesKey]);
 
   useEffect(() => {
-    if (!selected) {
-      setSelectedLtpDetails(null);
+    setSelectedLtpDetails(null);
+    if (!selected || !expiryLabel) {
       return;
     }
 
@@ -284,7 +197,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
       isFetching = true;
       try {
         const symbol = `${selectedSymbol} ${expiryLabel} ${selected.strike} ${selected.type}`;
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/option-ltp", {
+        const res = await fetch(`${API_BASE}/api/option-ltp`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ symbol })
@@ -375,7 +288,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
         if (isNaN(parsedLimit) || parsedLimit <= 0) {
           throw new Error("Please enter a valid limit price.");
         }
-        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/limit-order`, {
+        const res = await fetch(`${API_BASE}/api/limit-order`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({
@@ -392,7 +305,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
         showToast(`🎯 LIMIT ${tradeType.toUpperCase()} PLACED: ${symbol} @ ₹${parsedLimit}`);
         setSelected(null);
       } else {
-        const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${tradeType}`, {
+        const res = await fetch(`${API_BASE}/api/${tradeType}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
           body: JSON.stringify({
@@ -407,7 +320,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
         if (!res.ok) throw new Error(data.error);
         triggerTransactionLock();
         updateBalance(data.newBalance);
-        showToast(`✅ ${tradeType.toUpperCase()}: ${symbol} @ ₹${currentPremium}`);
+        showToast(`✅ ${tradeType.toUpperCase()}: ${symbol} @ ₹${data.executedPrice}`);
         setSelected(null);
       }
     } catch (err: any) {
@@ -640,7 +553,7 @@ export default memo(function OptionsChain({ onShowChart }: { onShowChart?: (symb
         </table>
       </div>
 
-      {/* ── SECURETRADE BOTTOM ORDER DRAWER / PANEL ── */}
+      {/* ── MARKETX BOTTOM ORDER DRAWER / PANEL ── */}
       {selected && (
         <>
           {/* Backdrop overlay */}

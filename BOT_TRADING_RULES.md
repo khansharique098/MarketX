@@ -1,6 +1,6 @@
-# 🤖 SecureTrade Bot Advisor - Trading Rules & Logic Guide
+# 🤖 MarketX Bot Advisor - Trading Rules & Logic Guide
 
-This guide outlines the mathematical triggers, risk parameters, lot sizing, and system optimizations that the SecureTrade Bot uses to suggest trades.
+This guide outlines the mathematical triggers, risk parameters, lot sizing, and system optimizations that the MarketX Bot uses to suggest trades.
 
 ---
 

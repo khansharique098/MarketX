@@ -1,4 +1,4 @@
-# 🏆 SECURE-TRADE: ULTIMATE LINE-BY-LINE SOURCE CODE & COMMANDS GUIDE
+# 🏆 MARKETX: ULTIMATE LINE-BY-LINE SOURCE CODE & COMMANDS GUIDE
 
 Bhai, yeh tumhara **Zero to Hero Complete Guide** hai. Isme ek-ek setup command, database schema, and frontend-backend ke har ek code-line ko Hindi/Hinglish (simple language) mein detailed comments aur explanations ke sath samjhaya gaya hai. Isse padhne ke baad tum pure project ke master ban jaoge aur interviews mein kisi bhi question ka answer aaram se de paoge!
 
@@ -9,10 +9,10 @@ Bhai, yeh tumhara **Zero to Hero Complete Guide** hai. Isme ek-ek setup command,
 ### A. Frontend Setup (Next.js + TypeScript + Tailwind)
 ```bash
 # 1. C:\Drive mein naya project folder banayein
-mkdir C:\SecureTrade
+mkdir C:\MarketX
 
 # 2. Banaye gaye folder ke andar enter karein (Change Directory)
-cd C:\SecureTrade
+cd C:\MarketX
 
 # 3. Next.js App initialize karein (Tailwind CSS, ESLint, TypeScript, App Router aur Src folder structure ke sath)
 # - `--ts`: TypeScript enable karta hai compile-time safety ke liye.
@@ -32,8 +32,8 @@ npm install lightweight-charts lucide-react
 
 ### B. Backend Setup (Node.js + Express)
 ```bash
-# 1. Main folder C:\SecureTrade me backend folder banayein aur enter karein
-cd C:\SecureTrade
+# 1. Main folder C:\MarketX me backend folder banayein aur enter karein
+cd C:\MarketX
 mkdir backend
 cd backend
 
@@ -634,7 +634,7 @@ app.get('/api/portfolio', authMiddleware, async (req, res) => {
 });
 
 // --- HTTP SERVER STARTUP ---
-const server = app.listen(PORT, () => console.log(`🚀 SecureTrade running on port ${PORT}`));
+const server = app.listen(PORT, () => console.log(`🚀 MarketX running on port ${PORT}`));
 const wss = new WebSocketServer({ server });
 
 // --- ANGEL ONE LOGIN LOGIC (With double login trigger locks) ---

@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE } from "@/lib/backend";
 import { useState, useEffect } from "react";
 import { Mail, Lock, LogIn, UserPlus, Phone, User, ShieldAlert } from "lucide-react";
 
@@ -50,7 +51,7 @@ export default function AuthForm({ onLogin }: { onLogin: (token: string, balance
     setError("");
     setLoading(true);
 
-    const url = isLogin ? "https://securetrade-n3qh.onrender.com/api/login" : "https://securetrade-n3qh.onrender.com/api/signup";
+    const url = isLogin ? `${API_BASE}/api/login` : `${API_BASE}/api/signup`;
     
     try {
       let res;
@@ -135,14 +136,14 @@ export default function AuthForm({ onLogin }: { onLogin: (token: string, balance
         formData.append("panFile", panFile);
         formData.append("aadhaarFile", aadhaarFile);
         const useToken = loginToken || "";
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/user/verify-documents", {
+        const res = await fetch(`${API_BASE}/api/user/verify-documents`, {
             method: "POST",
             headers: { "Authorization": `Bearer ${useToken}` },
             body: formData,
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Verification failed");
-        alert("Verification successful! Welcome to SecureTrade.");
+        alert("Verification successful! Welcome to MarketX.");
         setIsVerificationMode(false);
         // Now login user to dashboard
         onLogin(useToken, 0);
@@ -164,7 +165,7 @@ const handleRequestSignupOtp = async (e: React.MouseEvent) => {
 
     setLoading(true);
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/signup/request-otp", {
+      const res = await fetch(`${API_BASE}/api/signup/request-otp`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email })
@@ -192,7 +193,7 @@ const handleRequestSignupOtp = async (e: React.MouseEvent) => {
     setError("");
     setLoading(true);
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/auth/forgot-password", {
+      const res = await fetch(`${API_BASE}/api/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
@@ -217,7 +218,7 @@ const handleRequestSignupOtp = async (e: React.MouseEvent) => {
     setError("");
     setLoading(true);
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/auth/verify-otp-reset", {
+      const res = await fetch(`${API_BASE}/api/auth/verify-otp-reset`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, otp: otpCode, newPassword }),
@@ -245,9 +246,9 @@ const handleRequestSignupOtp = async (e: React.MouseEvent) => {
 
         <div className="relative z-10 w-full max-w-md p-8 bg-white border border-slate-200 rounded-3xl shadow-xl">
           <div className="text-center mb-8">
-            <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-black text-white text-base mx-auto mb-3">ST</div>
+            <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-black text-white text-base mx-auto mb-3">MX</div>
             <h1 className="text-2xl font-black text-slate-800 tracking-tight">Forgot Password</h1>
-            <p className="text-slate-500 text-xs font-semibold mt-1">Reset your SecureTrade account password.</p>
+            <p className="text-slate-500 text-xs font-semibold mt-1">Reset your MarketX account password.</p>
           </div>
 
           {error && (
@@ -475,9 +476,9 @@ const handleRequestSignupOtp = async (e: React.MouseEvent) => {
       {/* Login Card */}
       <div className="relative z-10 w-full max-w-md p-8 bg-white border border-slate-200 rounded-3xl shadow-xl">
         <div className="text-center mb-8">
-          <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-black text-white text-base mx-auto mb-3 shadow-md shadow-blue-105">ST</div>
+          <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-black text-white text-base mx-auto mb-3 shadow-md shadow-blue-105">MX</div>
           <h1 className="text-2xl font-black text-slate-800 tracking-tight">
-            Secure<span className="text-blue-600 font-black">Trade</span>
+            Market<span className="text-blue-600 font-black">X</span>
           </h1>
           <p className="text-slate-450 text-xs font-semibold mt-1 font-sans">
             {isLogin ? "Welcome back! Login to your trading terminal." : "Create account for AI-powered trading."}

@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useEffect, useState, useRef, memo } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useMarket } from "@/context/MarketContext";
@@ -41,7 +42,7 @@ function parseDteFromSymbol(symbol: string): number {
 
 export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (symbol: string) => void }) {
   const { token, updateBalance } = useAuth();
-  const { marketData, syncPositionWithDb, isMarketOpen, triggerTransactionLock, activeLimits, setActiveLimits } = useMarket();
+  const { marketData, syncPositionWithDb, paperTradingAvailable, triggerTransactionLock, activeLimits, setActiveLimits } = useMarket();
   const [positions, setPositions] = useState<Position[]>([]);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [limitOrders, setLimitOrders] = useState<any[]>([]);
@@ -64,7 +65,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
     if (!token || fetchingPosRef.current) return;
     fetchingPosRef.current = true;
     try {
-      const posRes = await fetch("https://securetrade-n3qh.onrender.com/api/portfolio", {
+      const posRes = await fetch(`${API_BASE}/api/portfolio`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (posRes.ok) {
@@ -78,7 +79,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
     if (!token || fetchingTradesRef.current) return;
     fetchingTradesRef.current = true;
     try {
-      const url = `https://securetrade-n3qh.onrender.com/api/trades${showAllTrades ? '?all=true' : ''}`;
+      const url = `${API_BASE}/api/trades${showAllTrades ? '?all=true' : ''}`;
       const tradeRes = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -96,7 +97,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
   const fetchLimitOrders = async () => {
     if (!token) return;
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/limit-orders", {
+      const res = await fetch(`${API_BASE}/api/limit-orders`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {
@@ -108,7 +109,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
   const handleCancelLimit = async (orderId: string) => {
     if (!confirm("Are you sure you want to cancel this pending limit order?")) return;
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/limit-order/${orderId}`, {
+      const res = await fetch(`${API_BASE}/api/limit-order/${orderId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -170,7 +171,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
     try {
       const isShort = pos.quantity < 0;
       const apiEndpoint = isShort ? "buy" : "sell";
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${apiEndpoint}`, {
+      const res = await fetch(`${API_BASE}/api/${apiEndpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ 
@@ -221,7 +222,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${apiEndpoint}`, {
+      const res = await fetch(`${API_BASE}/api/${apiEndpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ 
@@ -260,7 +261,7 @@ export default memo(function PositionsPanel({ onShowChart }: { onShowChart?: (sy
 
   // Monitor active limits and trigger auto execution on target/SL touch
   useEffect(() => {
-    if (!isMarketOpen) return; // Do not trigger auto-executions when market is closed!
+    if (!paperTradingAvailable) return; // Do not trigger auto-executions when market is closed!
     if (positions.length === 0 || Object.keys(activeLimits).length === 0) return;
 
     positions.forEach(pos => {

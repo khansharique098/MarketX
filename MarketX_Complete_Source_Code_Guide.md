@@ -1,4 +1,4 @@
-# 🏆 SECURE-TRADE: COMPLETE SOURCE CODE & COMMANDS MASTER GUIDE
+# 🏆 MARKETX: COMPLETE SOURCE CODE & COMMANDS MASTER GUIDE
 
 Bhai, is single document mein **Day 1 se lekar aaj tak** use hui ek-ek command, database updates, aur frontend-backend ke har ek file ka **latest fully-commented source code** hai. Maine har ek line ko numbered comments (// 1, // 2) ke sath samjhaya hai taaki tu JS, SQL, Node, React aur SmartAPI ke trading flow ko aaram se seekh sake.
 
@@ -8,9 +8,9 @@ Bhai, is single document mein **Day 1 se lekar aaj tak** use hui ek-ek command, 
 
 ### A. Frontend Setup (Next.js + TS + Tailwind)
 ```bash
-# C:\SecureTrade folder banayein aur usme jayein
-mkdir C:\SecureTrade
-cd C:\SecureTrade
+# C:\MarketX folder banayein aur usme jayein
+mkdir C:\MarketX
+cd C:\MarketX
 
 # Next.js App initialize karein (Tailwind, ESLint aur TypeScript ke sath)
 npx -y create-next-app@latest frontend --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --yes
@@ -22,7 +22,7 @@ npm install lightweight-charts lucide-react
 
 ### B. Backend Setup (Node.js + Express)
 ```bash
-cd C:\SecureTrade
+cd C:\MarketX
 mkdir backend
 cd backend
 
@@ -575,7 +575,7 @@ app.get('/api/trades', authMiddleware, async (req, res) => {
 });
 
 // HTTP + WEBSOCKET BINDINGS
-const server = app.listen(PORT, () => console.log(`🚀 SecureTrade running on port ${PORT}`));
+const server = app.listen(PORT, () => console.log(`🚀 MarketX running on port ${PORT}`));
 const wss = new WebSocketServer({ server });
 
 // 📡 ANGEL ONE SMARTAPI - STATE MANAGEMENT

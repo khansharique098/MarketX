@@ -1,6 +1,6 @@
 # MERN Stack Interview Preparation Plan 🎯
 
-The SecureTrade Pro project is complete! You now have a working AI-trading terminal.
+The MarketX Pro project is complete! You now have a working AI-trading terminal.
 As requested, the next phase is focused purely on **Interview Preparation** for HTML, CSS, JS, and the MERN stack (Node.js, React).
 
 We will use the code *you just wrote* as practical examples. This makes explaining complex concepts much easier because you've already seen them work!
@@ -31,4 +31,4 @@ We will use the code *you just wrote* as practical examples. This makes explaini
 - **Relational Data**: How the `users` table connects to the `portfolio` table.
 
 ## Verification Plan
-After each module, I will ask you 2-3 common interview questions. You will try to answer them based on the SecureTrade code, and I will help refine your answers into "Interview-Ready" responses.
+After each module, I will ask you 2-3 common interview questions. You will try to answer them based on the MarketX code, and I will help refine your answers into "Interview-Ready" responses.

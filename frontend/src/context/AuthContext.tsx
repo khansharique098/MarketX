@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { createContext, useContext, useState, ReactNode, useEffect, useCallback } from "react";
 
 // 1. Types batate hain ki AuthContext mein kya-kya hoga
@@ -56,7 +57,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const fetchBalance = async () => {
       try {
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/balance", {
+        const res = await fetch(`${API_BASE}/api/balance`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         if (res.ok) {

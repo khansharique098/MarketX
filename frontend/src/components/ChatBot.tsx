@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useState, useRef, useEffect } from "react";
 import { useMarket } from "@/context/MarketContext";
 import { useAuth } from "@/context/AuthContext";
@@ -25,7 +26,7 @@ export default function ChatBot() {
     setSupportMessages([
       {
         sender: "bot",
-        text: "Bhai! SecureTrade Tech Support Desk me aapka swagat hai. Main platform developer AI hu. Yahan aap terminal errors, simulated balance resets, weekly maintenance schedule, aadhar/pan verification docs, ya system connectivity bugs ke baare me directly help le sakte hain! 🔧🤖",
+        text: "Bhai! MarketX Tech Support Desk me aapka swagat hai. Main platform developer AI hu. Yahan aap terminal errors, simulated balance resets, weekly maintenance schedule, aadhar/pan verification docs, ya system connectivity bugs ke baare me directly help le sakte hain! 🔧🤖",
         timestamp: new Date()
       }
     ]);
@@ -36,7 +37,7 @@ export default function ChatBot() {
 
     const fetchPositions = async () => {
       try {
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/portfolio", {
+        const res = await fetch(`${API_BASE}/api/portfolio`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         if (res.ok) {
@@ -54,7 +55,7 @@ export default function ChatBot() {
   const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
-    const saved = localStorage.getItem("securetrade_chat_history");
+    const saved = localStorage.getItem("MarketX_chat_history");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -76,7 +77,7 @@ export default function ChatBot() {
     setMessages([
       {
         sender: "bot",
-        text: "Bhai! Aapka swagat hai. Main SecureTrade AI Bot hu. Live trends, tomorrow's forecast, hold/sell advice, ya support-resistance levels ke baare me kuch bhi puchho! 📈🤖",
+        text: "Bhai! Aapka swagat hai. Main MarketX AI Bot hu. Live trends, tomorrow's forecast, hold/sell advice, ya support-resistance levels ke baare me kuch bhi puchho! 📈🤖",
         timestamp: new Date(),
       }
     ]);
@@ -84,13 +85,13 @@ export default function ChatBot() {
 
   useEffect(() => {
     if (isLoaded) {
-      localStorage.setItem("securetrade_chat_history", JSON.stringify(messages));
+      localStorage.setItem("MarketX_chat_history", JSON.stringify(messages));
     }
   }, [messages, isLoaded]);
 
   const clearHistory = () => {
     if (confirm("Kya aap chat history delete karna chahte hain?")) {
-      localStorage.removeItem("securetrade_chat_history");
+      localStorage.removeItem("MarketX_chat_history");
       setInitialMessage();
     }
   };
@@ -140,7 +141,7 @@ export default function ChatBot() {
         setTimeout(async () => {
           let responseText = "";
           try {
-            const res = await fetch("https://securetrade-n3qh.onrender.com/api/support-request", {
+            const res = await fetch(`${API_BASE}/api/support-request`, {
               method: "POST",
               headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
               body: JSON.stringify({ message: savedQuery, phone: cleanedPhone })
@@ -294,7 +295,7 @@ export default function ChatBot() {
     const q = query.toLowerCase();
 
     if (q.includes("maintenance") || q.includes("weekly") || q.includes("update") || q.includes("maintanance")) {
-      return "🔧 **SecureTrade Weekly Maintenance Schedule:**\n\n- **Timing:** Every Saturday from 11:00 PM to Sunday 03:00 AM IST.\n- **Action:** Live broker feeds aur API endpoints optimize kiye jaate hain aur options database ko refresh kiya jata hai.\n- **Status:** Maintenance ke dauran terminal feed paused ho sakti hai, par real trading hours me iska koi effect nahi padega. Aap secure feel karke trade kar sakte ho!";
+      return "🔧 **MarketX Weekly Maintenance Schedule:**\n\n- **Timing:** Every Saturday from 11:00 PM to Sunday 03:00 AM IST.\n- **Action:** Live broker feeds aur API endpoints optimize kiye jaate hain aur options database ko refresh kiya jata hai.\n- **Status:** Maintenance ke dauran terminal feed paused ho sakti hai, par real trading hours me iska koi effect nahi padega. Aap secure feel karke trade kar sakte ho!";
     }
 
     if (q.includes("reset") || q.includes("balance") || q.includes("balance zero") || q.includes("paise") || q.includes("restore") || q.includes("simulated")) {
@@ -405,7 +406,7 @@ export default function ChatBot() {
         return "💼 **Advisor Response:**\n\nAapka abhi koi active trade open nahi hai. Options Chain tab me jaakar Nifty ya BankNifty ka trade lein! 📈";
       }
 
-      let reply = "🧠 **SecureTrade AI Advisor Recommendations:**\n\n";
+      let reply = "🧠 **MarketX AI Advisor Recommendations:**\n\n";
       positions.forEach(pos => {
         const qty = pos.quantity;
         const ltp = pos.livePrice ?? pos.averagePrice;
@@ -636,12 +637,12 @@ export default function ChatBot() {
     
     // Market Status Response
     if (q.includes("market") || q.includes("index") || q.includes("today") || q.includes("nifty") || q.includes("sensex") || q.includes("banknifty")) {
-      let reply = "📊 **Live Market Status:**\n\n";
+      let reply = "📊 **MarketX Market Status:**\n\n";
       const symbols = ["NIFTY50", "SENSEX", "BANKNIFTY"];
       symbols.forEach(sym => {
         const data = marketData[sym];
         if (data) {
-          reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: ₹${data.price.toLocaleString("en-IN")} | RSI: ${data.rsi} (${data.signal})\n`;
+          reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: ₹${data.price.toLocaleString("en-IN")} | ${data.dataSource === "live" ? "Live" : "Simulated"} | RSI: ${data.rsi} (${data.signal})\n`;
         } else {
           reply += `🔹 **${sym.replace("NIFTY50", "NIFTY")}**: Data loading...\n`;
         }
@@ -674,7 +675,7 @@ export default function ChatBot() {
       const activeSym = selectedSymbol || "NIFTY50";
       const data = marketData[activeSym];
       
-      let reply = `🤖 **SecureTrade Strategy & Indicator Advisor:**\n\n`;
+      let reply = `🤖 **MarketX Strategy & Indicator Advisor:**\n\n`;
       reply += `Selected Index: **${activeSym.replace("NIFTY50", "NIFTY")}**\n`;
       
       if (data) {
@@ -733,7 +734,7 @@ export default function ChatBot() {
 
     // Greetings
     if (q.includes("hi") || q.includes("hello") || q.includes("hey") || q.includes("bhai") || q.includes("kaise")) {
-      return "Bhai! Aapka swagat hai. Main SecureTrade AI Bot hu. Live trends, tomorrow's forecast, hold/sell advice, ya support-resistance levels ke baare me kuch bhi puchho! 📈🤖";
+      return "Bhai! Aapka swagat hai. Main MarketX AI Bot hu. Live trends, tomorrow's forecast, hold/sell advice, ya support-resistance levels ke baare me kuch bhi puchho! 📈🤖";
     }
 
     // Fallback
@@ -870,4 +871,5 @@ export default function ChatBot() {
     </>
   );
 }
+
 

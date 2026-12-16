@@ -1,4 +1,4 @@
-# 📝 SECURE-TRADE: DAY 2 NOTES
+# 📝 MARKETX: DAY 2 NOTES
 *(Kripya isey apni notebook mein Day 1 ke aage likh lein)*
 
 ---

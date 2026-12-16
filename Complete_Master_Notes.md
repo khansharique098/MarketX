@@ -1,4 +1,4 @@
-# 🎓 SECURE-TRADE: COMPLETE MASTER NOTES (Zero to Hero)
+# 🎓 MARKETX: COMPLETE MASTER NOTES (Zero to Hero)
 *(Yeh tumhari poori journey ka master document hai. Isko apni copy mein bilkul aise hi likhna, interviews mein yahi concepts pooche jayenge!)*
 
 ---
@@ -10,8 +10,8 @@ Sabse pehle humne apne project ka ghar (folder) banaya aur usme Frontend (Design
 ### 1. Folder aur Frontend Setup
 **Terminal Commands:**
 ```bash
-mkdir C:\SecureTrade
-cd C:\SecureTrade
+mkdir C:\MarketX
+cd C:\MarketX
 npx -y create-next-app@latest frontend --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --yes
 ```
 * **Logic:** 

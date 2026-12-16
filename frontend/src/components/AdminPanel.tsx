@@ -1,5 +1,6 @@
 "use client";
 
+import { API_BASE } from "@/lib/backend";
 import { useState, useEffect } from "react";
 import { Users, RotateCcw, Trash2, ShieldAlert, Check, PhoneCall, CheckSquare } from "lucide-react";
 
@@ -48,7 +49,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     try {
       // 1. Fetch Users
-      const userRes = await fetch("https://securetrade-n3qh.onrender.com/api/admin/users", {
+      const userRes = await fetch(`${API_BASE}/api/admin/users`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       const userData = await userRes.json();
@@ -56,7 +57,7 @@ export default function AdminPanel({ token }: { token: string }) {
       setUsers(userData);
 
       // 2. Fetch Support Callback Tickets
-      const supportRes = await fetch("https://securetrade-n3qh.onrender.com/api/admin/support-requests", {
+      const supportRes = await fetch(`${API_BASE}/api/admin/support-requests`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (supportRes.ok) {
@@ -64,7 +65,7 @@ export default function AdminPanel({ token }: { token: string }) {
       }
 
       // 3. Fetch Pending Payments
-      const paymentRes = await fetch("https://securetrade-n3qh.onrender.com/api/admin/payment-requests", {
+      const paymentRes = await fetch(`${API_BASE}/api/admin/payment-requests`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (paymentRes.ok) {
@@ -86,7 +87,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/admin/reset-balance", {
+      const res = await fetch(`${API_BASE}/api/admin/reset-balance`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -108,7 +109,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/admin/users/${userId}`, {
+      const res = await fetch(`${API_BASE}/api/admin/users/${userId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -125,7 +126,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/admin/users/${userId}/toggle-free`, {
+      const res = await fetch(`${API_BASE}/api/admin/users/${userId}/toggle-free`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -142,7 +143,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/admin/support-requests/${reqId}/resolve`, {
+      const res = await fetch(`${API_BASE}/api/admin/support-requests/${reqId}/resolve`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` }
       });
@@ -159,7 +160,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/admin/approve-payment", {
+      const res = await fetch(`${API_BASE}/api/admin/approve-payment`, {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",
@@ -180,7 +181,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/admin/reject-payment", {
+      const res = await fetch(`${API_BASE}/api/admin/reject-payment`, {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",
@@ -201,7 +202,7 @@ export default function AdminPanel({ token }: { token: string }) {
     setError("");
     setSuccess("");
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/admin/unblock-user", {
+      const res = await fetch(`${API_BASE}/api/admin/unblock-user`, {
         method: "POST",
         headers: { 
           "Content-Type": "application/json",

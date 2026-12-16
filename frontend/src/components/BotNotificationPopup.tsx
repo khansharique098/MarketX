@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useState, useEffect, useRef } from "react";
 import { useMarket } from "@/context/MarketContext";
 import { useAuth } from "@/context/AuthContext";
@@ -95,7 +96,7 @@ export default function BotNotificationPopup() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 5000); // 5-second fast timeout
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${apiEndpoint}`, {
+      const res = await fetch(`${API_BASE}/api/${apiEndpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({

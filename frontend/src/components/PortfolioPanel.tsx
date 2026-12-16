@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useState } from "react";
 import { useMarket } from "@/context/MarketContext";
 
@@ -25,14 +26,15 @@ export default function PortfolioPanel({ balance, token, currentPrice, symbol = 
     setActiveBtn(type);
     const tradePrice = orderType === "LIMIT" ? limitPrice : currentPrice;
     try {
-      const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${type}`, {
+      const endpoint = orderType === "LIMIT" ? "limit-order" : type;
+      const res = await fetch(`${API_BASE}/api/${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ symbol, quantity: Number(quantity), price: tradePrice }),
+        body: JSON.stringify({ symbol, quantity: Number(quantity), price: tradePrice, action: type }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
-      onTradeSuccess(data.newBalance);
+      onTradeSuccess(data.newBalance ?? balance);
       setTimeout(() => setActiveBtn(null), 1000);
     } catch (err: any) {
       if (err.message && (err.message.includes("Unauthorized") || err.message.includes("expired") || err.message.includes("Token is invalid"))) {

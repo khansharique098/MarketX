@@ -23,7 +23,7 @@ async function sendMobileOtp(toPhone, otpCode) {
         const twilio = require('twilio');
         const client = twilio(sid, token);
         await client.messages.create({
-            body: `⚠️ [SecureTrade Alert] Your Mobile Verification OTP code is: ${otpCode}. Valid for 10 minutes.`,
+            body: `⚠️ [MarketX Alert] Your Mobile Verification OTP code is: ${otpCode}. Valid for 10 minutes.`,
             from: fromPhone,
             to: toPhone.startsWith('+') ? toPhone : `+91${toPhone}`
         });

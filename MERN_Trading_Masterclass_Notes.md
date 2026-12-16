@@ -1,6 +1,6 @@
 # 🎓 MERN Trading Bot Masterclass Notes (Basic to Advanced)
 
-Bhai, is document mein maine tere liye poora **SecureTrade** ka architecture, tech stack aur trading logic zero (absolute basic) se lekar advanced bot level tak detail mein samjhaya hai. Agar tujhe Javascript, SQL, Node.js ya React ka 'R' bhi nahi aata, toh don't worry! Isko padhne ke baad tujhe poore system ki ek-ek line samajh aa jayegi.
+Bhai, is document mein maine tere liye poora **MarketX** ka architecture, tech stack aur trading logic zero (absolute basic) se lekar advanced bot level tak detail mein samjhaya hai. Agar tujhe Javascript, SQL, Node.js ya React ka 'R' bhi nahi aata, toh don't worry! Isko padhne ke baad tujhe poore system ki ek-ek line samajh aa jayegi.
 
 ---
 
@@ -17,7 +17,7 @@ Bhai, is document mein maine tere liye poora **SecureTrade** ka architecture, te
 
 ## 🏛️ 1. Architecture Overview (System Kaise Kaam Karta Hai?)
 
-SecureTrade ek **Full-Stack MERN Application** hai, jisme humne database ke liye MongoDB ki jagah PostgreSQL (Supabase) use kiya hai.
+MarketX ek **Full-Stack MERN Application** hai, jisme humne database ke liye MongoDB ki jagah PostgreSQL (Supabase) use kiya hai.
 
 ```mermaid
 graph TD

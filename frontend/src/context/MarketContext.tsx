@@ -1,8 +1,12 @@
 "use client";
+import { expiryCutoff } from "@/lib/expiry";
+import { API_BASE } from "@/lib/backend";
 import { createContext, useContext, useState, useEffect, ReactNode, useRef } from "react";
 import { useAuth } from "./AuthContext";
 
 interface MarketData {
+  dataSource?: "live" | "simulated";
+  expiries?: string[];
   price: number;
   close?: number; // Previous close price of index
   rsi: number;
@@ -59,7 +63,7 @@ interface MarketContextType {
   setBotMaxLots: (n: number) => void;
   botMaxPremium: number;
   setBotMaxPremium: (n: number) => void;
-  isMarketOpen: boolean;
+  paperTradingAvailable: boolean;
   activeBotTrade: ActiveTrade | null;
   syncPositionWithDb: (positions: any[]) => void;
   strategyMode: "crossover" | "5ema" | "gainz" | "auto";
@@ -82,121 +86,6 @@ const SYMBOL_CONFIG: Record<string, { step: number; lotSize: number; iv: number 
   BANKNIFTY: { step: 100, lotSize: 30,  iv: 0.16 },
   SENSEX:    { step: 100, lotSize: 20,  iv: 0.13 },
 };
-
-function getLastTuesdayOfMonth(year: number, month: number): Date {
-  const date = new Date(year, month + 1, 0); // Last day of month
-  const day = date.getDay();
-  const diff = (day - 2 + 7) % 7;
-  date.setDate(date.getDate() - diff);
-  date.setHours(15, 30, 0, 0);
-  return date;
-}
-
-function parseDteFromSymbol(symbol: string): number {
-  const parts = symbol.trim().split(/\s+/);
-  const typeIdx = parts.findIndex(p => p === "CE" || p === "PE");
-  if (typeIdx === -1) return 0.001;
-  
-  const rawDateStr = parts.slice(1, typeIdx - 1).join("").toUpperCase();
-  const match = rawDateStr.match(/^(\d{1,2})([A-Z]{3})(\d{2,4})$/);
-  if (!match) return 0.001;
-
-  const day = parseInt(match[1], 10);
-  const monthStr = match[2];
-  let year = parseInt(match[3], 10);
-  if (year < 100) year += 2000;
-
-  const months: Record<string, number> = {
-    JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5,
-    JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11
-  };
-  const month = months[monthStr];
-  if (month === undefined) return 0.001;
-
-  const expiryTime = new Date(year, month, day, 15, 30, 0);
-  const today = new Date();
-  
-  const diffMs = expiryTime.getTime() - today.getTime();
-  if (diffMs <= 0) return 0.001;
-  
-  return Math.max(0.001, diffMs / (1000 * 60 * 60 * 24));
-}
-
-function getExpiryDate(symbol: string): Date {
-  const d = new Date();
-  const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
-  const today = new Date(utc + (3600000 * 5.5));
-  
-  if (symbol.includes("BANKNIFTY")) {
-    const currentMonth = today.getMonth();
-    const currentYear = today.getFullYear();
-    let lastTuesday = getLastTuesdayOfMonth(currentYear, currentMonth);
-    const isToday = today.getDate() === lastTuesday.getDate() && today.getMonth() === lastTuesday.getMonth();
-    const isPastCutoff = isToday && (today.getHours() * 100 + today.getMinutes() > 1530);
-    
-    if (today.getTime() > lastTuesday.getTime() || isPastCutoff) {
-      const nextMonth = currentMonth === 11 ? 0 : currentMonth + 1;
-      const nextYear = currentMonth === 11 ? currentYear + 1 : currentYear;
-      lastTuesday = getLastTuesdayOfMonth(nextYear, nextMonth);
-    }
-    return lastTuesday;
-  }
-  
-  const targetDay = symbol.includes("SENSEX") ? 4 : (symbol.includes("BANKNIFTY") ? 3 : 2); // SENSEX=Thursday(4), BANKNIFTY=Wednesday(3), NIFTY50=Tuesday(2)
-  const diff = targetDay - today.getDay();
-  let daysTo = diff < 0 ? diff + 7 : diff;
-  if (diff === 0) {
-    if (today.getHours() * 100 + today.getMinutes() > 1530) {
-      daysTo = 7;
-    }
-  }
-  const expiryDate = new Date(today);
-  expiryDate.setDate(today.getDate() + daysTo);
-  expiryDate.setHours(15, 30, 0, 0);
-  return expiryDate;
-}
-
-function getDte(symbol: string): number {
-  if (symbol.includes(" ") && (symbol.includes("CE") || symbol.includes("PE"))) {
-    return parseDteFromSymbol(symbol);
-  }
-  const today = new Date();
-  const expiry = getExpiryDate(symbol);
-  const diffTime = expiry.getTime() - today.getTime();
-  if (diffTime <= 0) return 0.001;
-  return Math.max(0.001, diffTime / (1000 * 60 * 60 * 24));
-}
-
-function calcPremium(spot: number, strike: number, dte: number, isCall: boolean, iv: number): number {
-  const T = Math.max(dte, 0.001) / 365;
-  const sigma = iv;
-  const r = 0.07; // 7% risk-free interest rate in India
-  
-  // Standard Normal Cumulative Distribution Function approximation
-  const stdNormalCDF = (x: number): number => {
-    const t = 1 / (1 + 0.2316419 * Math.abs(x));
-    const d = 0.3989423 * Math.exp(-x * x / 2);
-    const prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
-    if (x > 0) return 1 - prob;
-    return prob;
-  };
-  
-  const d1 = (Math.log(spot / strike) + (r + (sigma * sigma) / 2) * T) / (sigma * Math.sqrt(T));
-  const d2 = d1 - sigma * Math.sqrt(T);
-  
-  const Nd1 = stdNormalCDF(d1);
-  const Nd2 = stdNormalCDF(d2);
-  const N_d1 = stdNormalCDF(-d1);
-  const N_d2 = stdNormalCDF(-d2);
-  
-  const discount = Math.exp(-r * T);
-  
-  const premium = isCall 
-    ? (spot * Nd1 - strike * discount * Nd2) 
-    : (strike * discount * N_d2 - spot * N_d1);
-    
-  return Math.max(0.05, Math.round(premium * 20) / 20);
-}
 
 function getSmartChartTargetAndSL(
   symToScan: string,
@@ -300,7 +189,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const [botNotification, setBotNotification] = useState<BotNotification | null>(null);
   const [botMaxLots, setBotMaxLots] = useState(1);
   const [botMaxPremium, setBotMaxPremium] = useState(250); // Default to ₹250
-  const [isMarketOpen, setIsMarketOpen] = useState(true);
+  const [paperTradingAvailable, setPaperTradingAvailable] = useState(false);
   const [activeBotTrade, setActiveBotTrade] = useState<ActiveTrade | null>(null);
   const [isZeroHeroActive, setIsZeroHeroActive] = useState(false);
   const [strategyMode, setStrategyMode] = useState<"crossover" | "5ema" | "gainz" | "auto">("auto");
@@ -408,7 +297,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     if (!token) return;
     const initLastTradeOutcome = async () => {
       try {
-        const res = await fetch("https://securetrade-n3qh.onrender.com/api/trades", {
+        const res = await fetch(`${API_BASE}/api/trades`, {
           headers: { Authorization: `Bearer ${token}` }
         });
         if (res.ok) {
@@ -446,7 +335,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     if (typeof window !== "undefined" && "Notification" in window) {
       const permission = await Notification.requestPermission();
       if (permission === "granted") {
-        showBrowserNotification("SecureTrade: Alerts Enabled! 🔔", "You will now receive desktop notifications for all trading signals.");
+        showBrowserNotification("MarketX: Alerts Enabled! 🔔", "You will now receive desktop notifications for all trading signals.");
         return true;
       }
     }
@@ -456,7 +345,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
   const triggerTestNotification = () => {
     if (typeof window !== "undefined" && "Notification" in window) {
       if (Notification.permission === "granted") {
-        showBrowserNotification("SecureTrade: Test Notification! 🚀", "Congratulations! Browser push alerts are working perfectly.");
+        showBrowserNotification("MarketX: Test Notification! 🚀", "Congratulations! Browser push alerts are working perfectly.");
         alert("Test notification sent! If you do not see a banner in the corner of your screen, please check if Windows 'Do Not Disturb' / 'Focus Assist' is ON, or if Chrome/Brave notifications are blocked in Windows System Notification Settings.");
       } else {
         alert("Notification permission is not granted. Please enable it in browser settings (click the lock icon in URL bar).");
@@ -957,7 +846,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         
         const fetchLastTradeOutcome = async () => {
           try {
-            const res = await fetch("https://securetrade-n3qh.onrender.com/api/trades", {
+            const res = await fetch(`${API_BASE}/api/trades`, {
               headers: { Authorization: `Bearer ${token || b.token}` }
             });
             if (res.ok) {
@@ -1045,16 +934,18 @@ export function MarketProvider({ children }: { children: ReactNode }) {
     const connect = () => {
       if (!active) return;
       console.log("Connecting to WebSocket...");
-      ws = new WebSocket("wss://securetrade-n3qh.onrender.com");
+      ws = new WebSocket(API_BASE.replace(/^http/, "ws"));
 
       ws.onmessage = async (event) => {
         if (!active) return;
         const raw = JSON.parse(event.data);
 
         const formatted: Record<string, MarketData> = {};
-        let openStatus = true;
+        let openStatus = false;
         for (const sym in raw) {
           formatted[sym] = {
+            dataSource: raw[sym].dataSource,
+            expiries: raw[sym].expiries,
             price: parseFloat(raw[sym].price),
             close: raw[sym].close ? parseFloat(raw[sym].close) : undefined,
             rsi: parseFloat(raw[sym].rsi),
@@ -1074,8 +965,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             targetPctMorning: raw[sym].targetPctMorning ? parseFloat(raw[sym].targetPctMorning) : undefined,
             slPctMorning: raw[sym].slPctMorning ? parseFloat(raw[sym].slPctMorning) : undefined,
           };
-          if (raw[sym].isMarketOpen !== undefined) {
-            openStatus = raw[sym].isMarketOpen;
+          if (raw[sym].paperTradingAvailable !== undefined) {
+            openStatus = raw[sym].paperTradingAvailable;
           }
         }
 
@@ -1093,14 +984,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
             uiData[sym] = { ...lastMarketDataRef.current[sym] };
           }
           setMarketData(uiData);
-          setIsMarketOpen(openStatus);
+          setPaperTradingAvailable(openStatus);
           lastUiUpdateRef.current = now;
         }
 
         const b = bot.current;
 
         // Bot off hai, cooldown mein hai, notification show ho rahi hai, ya market closed hai
-        if (!b.active || !b.token || !isMarketOpen) return;
+        if (!b.active || !b.token || !openStatus) return;
 
         // ============================================
         // CASE 2: Exit check karo first (Independent blocks for parallel trades)
@@ -1161,7 +1052,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 fetchingOptionRef.current[t.symbol] = true;
                 lastOptionFetchTime.current[t.symbol] = Date.now();
                 try {
-                  const ltpRes = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                  const ltpRes = await fetch(`${API_BASE}/api/option-ltp`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ symbol: t.symbol })
@@ -1222,11 +1113,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   const isCallTrendHold = isCall ? (posActive.price > (posActive.ema9 || 0) && posRsi > 50) : (posActive.price < (posActive.ema9 || 0) && posRsi < 50);
                   if (isCallTrendHold) {
                     setBotStatus(`🔔 15-Min Advisor: Hold! Trend on ${t.symbol} is still strong, premium expected to rise.`);
-                    showBrowserNotification("SecureTrade: Hold Suggestion! 📈", `Trend on ${t.symbol} is still strong. Option premium expected to rise.`);
+                    showBrowserNotification("MarketX: Hold Suggestion! 📈", `Trend on ${t.symbol} is still strong. Option premium expected to rise.`);
                     playVoiceAlert("Hold position! Trend is strong.");
                   } else {
                     setBotStatus(`⚠️ 15-Min Advisor Warning: Trend on ${t.symbol} is weakening/reversing. Consider squaring off.`);
-                    showBrowserNotification("SecureTrade: Trend Warning! ⚠️", `Trend on ${t.symbol} is weakening/reversing. Consider squaring off.`);
+                    showBrowserNotification("MarketX: Trend Warning! ⚠️", `Trend on ${t.symbol} is weakening/reversing. Consider squaring off.`);
                     playVoiceAlert("Warning! Trend is weakening.");
                   }
                 }
@@ -1235,7 +1126,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   try {
                     const totalShares = (t.id === 1 ? b.maxLots : b.maxLots2) * posConfig.lotSize;
                     const endpoint = "sell"; // Always sell to exit options
-                    const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${endpoint}`, {
+                    const res = await fetch(`${API_BASE}/api/${endpoint}`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json", Authorization: `Bearer ${b.token}` },
                       body: JSON.stringify({
@@ -1330,8 +1221,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   b.lastExitTime = Date.now();
 
                   // Send SMS Notification Alert on exit
-                  const exitMessage = `✅ [SecureTrade Alert] ${isTarget ? "🎯 Target" : "🚨 Stop-Loss"} Hit! Closed ${t.symbol} @ Suggested price ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}% P&L).`;
-                  fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
+                  const exitMessage = `✅ [MarketX Alert] ${isTarget ? "🎯 Target" : "🚨 Stop-Loss"} Hit! Closed ${t.symbol} @ Suggested price ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}% P&L).`;
+                  fetch(`${API_BASE}/api/send-sms`, {
                     method: "POST",
                     headers: { 
                       "Content-Type": "application/json", 
@@ -1344,7 +1235,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   lastActionTime.current = Date.now();
                   
                   showBrowserNotification(
-                    `SecureTrade: ${isTarget ? "🎯 Target Hit! 🏆" : "🚨 Stop-Loss Hit!"}`,
+                    `MarketX: ${isTarget ? "🎯 Target Hit! 🏆" : "🚨 Stop-Loss Hit!"}`,
                     `Closed ${t.symbol} @ ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}%)`
                   );
                   playVoiceAlert(isTarget ? "Target Hit! Target Hit!" : "Stop Loss Hit! Stop Loss Hit!");
@@ -1401,7 +1292,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                              timestamp: new Date()
                            });
                            setBotStatus(`🔔 Recommendation: Average Position! Buy more ${t.symbol}`);
-                           showBrowserNotification("SecureTrade: Averaging Suggestion! 📈", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
+                           showBrowserNotification("MarketX: Averaging Suggestion! 📈", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
                            playVoiceAlert("Average trade! Average trade!");
                          }
                        }
@@ -1429,7 +1320,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                              timestamp: new Date()
                            });
                            setBotStatus(`🔔 Recommendation: Average Position! Buy more ${t.symbol}`);
-                           showBrowserNotification("SecureTrade: Averaging Suggestion! 📉", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
+                           showBrowserNotification("MarketX: Averaging Suggestion! 📉", `Suggesting average for ${t.symbol} @ ₹${currentPremium.toFixed(2)}`);
                            playVoiceAlert("Average trade! Average trade!");
                          }
                        }
@@ -1462,7 +1353,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 fetchingZhOptionRef.current[b.zhEntrySymbol] = true;
                 lastZhOptionFetchTime.current[b.zhEntrySymbol] = Date.now();
                 try {
-                  const ltpRes = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                  const ltpRes = await fetch(`${API_BASE}/api/option-ltp`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ symbol: b.zhEntrySymbol })
@@ -1502,7 +1393,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   try {
                     const totalShares = b.zhMaxLots * posConfig.lotSize;
                     const endpoint = "sell"; // Always sell to close options
-                    const res = await fetch(`https://securetrade-n3qh.onrender.com/api/${endpoint}`, {
+                    const res = await fetch(`${API_BASE}/api/${endpoint}`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json", Authorization: `Bearer ${b.token}` },
                       body: JSON.stringify({
@@ -1541,10 +1432,9 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 let slHit = false;
 
                 // 🕒 3:30 PM (15:30 IST) Expiry Auto Square-off
-                const dNow = new Date();
-                const utcNow = dNow.getTime() + (dNow.getTimezoneOffset() * 60000);
-                const todayIST = new Date(utcNow + (3600000 * 5.5));
-                const is330Pm = (todayIST.getHours() * 100 + todayIST.getMinutes()) >= 1530;
+                const heldExpiry = b.zhEntrySymbol.split(" ").slice(1, -2).join(" ");
+                const cutoff = expiryCutoff(heldExpiry);
+                const is330Pm = Date.now() >= cutoff - 60000 && Date.now() < cutoff;
 
                 // Both CE and PE are bought options, so Target is upward and SL is downward
                 if (userTargetPrice && userTargetPrice > 0) {
@@ -1575,7 +1465,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   lastActionTime.current = Date.now();
                   
                   showBrowserNotification(
-                    `SecureTrade: ZH ${reasonLabel}`,
+                    `MarketX: ZH ${reasonLabel}`,
                     `Closed Zero-Hero ${b.zhEntrySymbol} @ ₹${currentPremium.toFixed(2)} (${pnlPercent >= 0 ? "+" : ""}${pnlPercent.toFixed(1)}%)`
                   );
                   playVoiceAlert(is330Pm ? "Expiry Auto Square off!" : (isTarget ? "Target Hit! Target Hit!" : "Stop Loss Hit! Stop Loss Hit!"));
@@ -1596,7 +1486,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         const isGlobalCooldownActive = (Date.now() - lastResolvedEntryTime.current) < 60000;
 
         // Only scan for signals and show popup alerts when the market is open and bot is active
-        if (isMarketOpen && b.active && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown) {
+        if (openStatus && b.active && !isGlobalCooldownActive && !b.waitingForUser && !b.cooldown) {
           let scanSymbols = b.enabledSymbols || ["NIFTY50", "BANKNIFTY", "SENSEX"];
 
           // 1. Scan for Zero-Hero (if Zero-Hero is enabled and we don't have a ZH position)
@@ -1612,27 +1502,11 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const rsi = activeSymbolData.rsi;
               const config = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
               const atm = Math.round(spot / config.step) * config.step;
-              const dte = getDte(symToScan);
-              const expiryDateForLabel = getExpiryDate(symToScan);
+              const expiryLabel = activeSymbolData.expiries?.[0];
+              if (!expiryLabel) continue;
 
-              const d = new Date();
-              const utc = d.getTime() + (d.getTimezoneOffset() * 60000);
-              const today = new Date(utc + (3600000 * 5.5));
-              const dayOfWeek = today.getDay();
-              const hours = today.getHours();
-              const minutes = today.getMinutes();
-              const timeVal = hours * 100 + minutes;
-
-              let isBankNiftyMonthlyExpiry = false;
-              if (dayOfWeek === 2 && symToScan === "BANKNIFTY") {
-                const nextWeek = new Date(today);
-                nextWeek.setDate(today.getDate() + 7);
-                isBankNiftyMonthlyExpiry = (nextWeek.getMonth() !== today.getMonth());
-              }
-              const isTargetExpiryDay = (dayOfWeek === 4 && symToScan === "SENSEX") || 
-                                        (dayOfWeek === 2 && symToScan === "NIFTY50") ||
-                                        isBankNiftyMonthlyExpiry;
-              const isZHTime = isTargetExpiryDay && timeVal >= 1230;
+              const minutesUntilExpiry = (expiryCutoff(expiryLabel) - Date.now()) / 60000;
+              const isZHTime = minutesUntilExpiry <= 180 && minutesUntilExpiry > 1;
 
               if (isZHTime) {
                 const ema9 = activeSymbolData.ema9;
@@ -1658,11 +1532,10 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
                 if (currentDirection) {
                   const isCall = currentDirection === "CE";
-                  const expiryLabel = expiryDateForLabel.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }).toUpperCase();
                   
-                  // Post 2:30 PM (timeVal >= 1430), pick ATM/Near-ITM options (₹15 - ₹60) to avoid OTM theta crash traps
-                  const minPrem = timeVal >= 1430 ? 15 : 5;
-                  const maxPrem = timeVal >= 1430 ? 60 : 25;
+                  // Post 2:30 PM (minutesUntilExpiry <= 60), pick ATM/Near-ITM options (₹15 - ₹60) to avoid OTM theta crash traps
+                  const minPrem = minutesUntilExpiry <= 60 ? 15 : 5;
+                  const maxPrem = minutesUntilExpiry <= 60 ? 60 : 25;
 
                   // OTM Strike scan for premium sweet spot
                   const stepDirection = isCall ? 1 : -1;
@@ -1678,7 +1551,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     let currentPremium = 0;
                     let optionLtpOk = false;
                     try {
-                      const ltpRes = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                      const ltpRes = await fetch(`${API_BASE}/api/option-ltp`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ symbol: currentSym })
@@ -1692,10 +1565,6 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                       }
                     } catch {}
 
-                    if (!optionLtpOk && !isMarketOpen) {
-                      currentPremium = calcPremium(spot, currentStrike, dte, isCall, config.iv);
-                      optionLtpOk = true;
-                    }
 
                     if (optionLtpOk && currentPremium >= minPrem && currentPremium <= maxPrem) {
                       foundStrike = currentStrike;
@@ -1736,7 +1605,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         isZeroHero: true
                       });
                       setBotStatus(`🔔 Zero-Hero ${isHighSurety ? "🔥 HIGH SURETY " : ""}Signal! ${currentDirection === "CE" ? "📈 BULLISH" : "📉 BEARISH"} - ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
-                      showBrowserNotification("SecureTrade: Zero-Hero Trade Signal! 🚀", `Closed ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
+                      showBrowserNotification("MarketX: Zero-Hero Trade Signal! 🚀", `Closed ${foundSym} @ ₹${foundPremium.toFixed(2)} (Target: +${zhTargetPct}%)`);
                       playVoiceAlert("Trade! Trade! Trade!");
                     }
                   }
@@ -1759,8 +1628,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
               const rsi = activeSymbolData.rsi;
               const config = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
               const atm = Math.round(spot / config.step) * config.step;
-              const dte = getDte(symToScan);
-              const expiryDateForLabel = getExpiryDate(symToScan);
+              const expiryLabel = activeSymbolData.expiries?.[0];
+              if (!expiryLabel) continue;
 
               // Detect if current time is within 9:15 - 10:00 AM IST
               const checkTime = () => {
@@ -1876,7 +1745,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           if (limits[b.entrySymbol2]) {
                             console.log(`🛡️ [Trend Guard] Custom limits active for ${b.entrySymbol2}. Bypassing early exit, but sending notification.`);
                             setBotStatus(`🔄 Reversal Alert: Opposite trend detected on ${symToScan}! Consider manual square-off.`);
-                            showBrowserNotification("SecureTrade: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
+                            showBrowserNotification("MarketX: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
                             playVoiceAlert("Trend reversal warning!");
                             return;
                           }
@@ -1894,7 +1763,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         try {
                           const configForExit2 = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
                           let exitPremium2 = savedEntryPrice2;
-                          const ltpRes2 = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                          const ltpRes2 = await fetch(`${API_BASE}/api/option-ltp`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ symbol: savedEntrySymbol2 })
@@ -1910,7 +1779,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           const totalShares2 = savedMaxLots2 * configForExit2.lotSize;
                           const endpoint2 = "sell"; // Always sell
                           
-                          const exitRes2 = await fetch(`https://securetrade-n3qh.onrender.com/api/${endpoint2}`, {
+                          const exitRes2 = await fetch(`${API_BASE}/api/${endpoint2}`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json", Authorization: `Bearer ${b.token}` },
                             body: JSON.stringify({
@@ -1924,8 +1793,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             updateBalanceRef.current(exitData2.newBalance);
                             
                             const pnl2 = ((exitPremium2 - savedEntryPrice2) / savedEntryPrice2) * 100;
-                            const earlyExitMessage2 = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol2} @ Suggested price ₹${exitPremium2.toFixed(2)} (${pnl2 >= 0 ? "+" : ""}${pnl2.toFixed(1)}% P&L) due to trend shift.`;
-                            fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
+                            const earlyExitMessage2 = `⚠️ [MarketX Alert] Early Reversal Exit! Closed ${savedEntrySymbol2} @ Suggested price ₹${exitPremium2.toFixed(2)} (${pnl2 >= 0 ? "+" : ""}${pnl2.toFixed(1)}% P&L) due to trend shift.`;
+                            fetch(`${API_BASE}/api/send-sms`, {
                               method: "POST",
                               headers: { 
                                 "Content-Type": "application/json", 
@@ -1964,7 +1833,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           if (limits[b.entrySymbol]) {
                             console.log(`🛡️ [Trend Guard] Custom limits active for ${b.entrySymbol}. Bypassing early exit, but sending notification.`);
                             setBotStatus(`🔄 Reversal Alert: Opposite trend detected on ${symToScan}! Consider manual square-off.`);
-                            showBrowserNotification("SecureTrade: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
+                            showBrowserNotification("MarketX: Reversal Alert! 🔄", `Opposite trend detected on ${symToScan}. Custom limits remain active.`);
                             playVoiceAlert("Trend reversal warning!");
                             return;
                           }
@@ -1982,7 +1851,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                         try {
                           const configForExit = SYMBOL_CONFIG[symToScan] || SYMBOL_CONFIG.NIFTY50;
                           let exitPremium = savedEntryPrice;
-                          const ltpRes = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                          const ltpRes = await fetch(`${API_BASE}/api/option-ltp`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ symbol: savedEntrySymbol })
@@ -2000,7 +1869,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                           
                           setBotStatus(`🔄 Reversal Alert! Executing early exit on ${savedEntrySymbol} @ ₹${exitPremium.toFixed(2)} before switching trend...`);
                           
-                          const exitRes = await fetch(`https://securetrade-n3qh.onrender.com/api/${endpoint}`, {
+                          const exitRes = await fetch(`${API_BASE}/api/${endpoint}`, {
                             method: "POST",
                             headers: { "Content-Type": "application/json", Authorization: `Bearer ${b.token}` },
                             body: JSON.stringify({
@@ -2014,8 +1883,8 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                             updateBalanceRef.current(exitData.newBalance);
                             
                             const pnl = ((exitPremium - savedEntryPrice) / savedEntryPrice) * 100;
-                            const earlyExitMessage = `⚠️ [SecureTrade Alert] Early Reversal Exit! Closed ${savedEntrySymbol} @ Suggested price ₹${exitPremium.toFixed(2)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(1)}% P&L) due to trend shift.`;
-                            fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
+                            const earlyExitMessage = `⚠️ [MarketX Alert] Early Reversal Exit! Closed ${savedEntrySymbol} @ Suggested price ₹${exitPremium.toFixed(2)} (${pnl >= 0 ? "+" : ""}${pnl.toFixed(1)}% P&L) due to trend shift.`;
+                            fetch(`${API_BASE}/api/send-sms`, {
                               method: "POST",
                               headers: { 
                                 "Content-Type": "application/json", 
@@ -2024,7 +1893,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                               body: JSON.stringify({ message: earlyExitMessage })
                             }).catch(err => console.error("SMS Early Exit Dispatch error:", err));
                             
-                            showBrowserNotification("SecureTrade: Early Reversal Exit! 🔄", `Closed ${savedEntrySymbol} @ ₹${exitPremium.toFixed(2)} due to trend shift.`);
+                            showBrowserNotification("MarketX: Early Reversal Exit! 🔄", `Closed ${savedEntrySymbol} @ ₹${exitPremium.toFixed(2)} due to trend shift.`);
                             playVoiceAlert("Trend shifted! Closed position.");
                           }
                         } catch (err: any) {
@@ -2040,7 +1909,6 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   continue;
                 }
 
-                const expiryLabel = expiryDateForLabel.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }).toUpperCase();
 
                 // Determine if signal is 99% Surety (EMA alignment + strong RSI breakout)
                 let isHighConfidence = false;
@@ -2081,7 +1949,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   let gotPrice = false;
                   
                   try {
-                    const ltpRes = await fetch(`https://securetrade-n3qh.onrender.com/api/option-ltp`, {
+                    const ltpRes = await fetch(`${API_BASE}/api/option-ltp`, {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ symbol: symCandidate })
@@ -2095,10 +1963,6 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                     }
                   } catch {}
 
-                  if (!gotPrice && !isMarketOpen) {
-                    candidatePremium = calcPremium(spot, strikeCandidate, dte, currentDirection === "CE", config.iv);
-                    gotPrice = true;
-                  }
 
                   if (gotPrice) {
                     if (candidatePremium <= maxAllowedPremium || offset === 5) {
@@ -2111,7 +1975,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   }
                 }
 
-                if (!gotOptionPrice && isMarketOpen) {
+                if (!gotOptionPrice) {
                   continue; // Skip if we cannot get real-time price
                 }
 
@@ -2218,13 +2082,13 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                   });
 
                   setBotStatus(`🔔 Signal! ${currentDirection === "CE" ? "📈 BULLISH" : "📉 BEARISH"} - ${sym} @ ₹${premium.toFixed(2)}`);
-                  showBrowserNotification("SecureTrade: New Trade Signal! 🚀", `${currentDirection === "CE" ? "📈 CALL (CE)" : "📉 PUT (PE)"} - ${sym} @ ₹${premium.toFixed(2)}`);
+                  showBrowserNotification("MarketX: New Trade Signal! 🚀", `${currentDirection === "CE" ? "📈 CALL (CE)" : "📉 PUT (PE)"} - ${sym} @ ₹${premium.toFixed(2)}`);
                   playVoiceAlert("Trade! Trade! Trade!");
 
                   // Send SMS Notification Alert (Disabled for raw signals to stop spam)
                   /*
-                  const alertMessage = `⚠️ [SecureTrade Alert] ${currentDirection === "CE" ? "📈 BUY CALL (CE)" : "📉 BUY PUT (PE)"} - ${sym} at Suggested entry ₹${premium.toFixed(2)}! Target: ₹${(premium * (1 + localTargetPct / 100)).toFixed(2)} | SL: ₹${(premium * (1 - localSlPct / 100)).toFixed(2)}.`;
-                  fetch("https://securetrade-n3qh.onrender.com/api/send-sms", {
+                  const alertMessage = `⚠️ [MarketX Alert] ${currentDirection === "CE" ? "📈 BUY CALL (CE)" : "📉 BUY PUT (PE)"} - ${sym} at Suggested entry ₹${premium.toFixed(2)}! Target: ₹${(premium * (1 + localTargetPct / 100)).toFixed(2)} | SL: ₹${(premium * (1 - localSlPct / 100)).toFixed(2)}.`;
+                  fetch(`${API_BASE}/api/send-sms`, {
                     method: "POST",
                     headers: { 
                       "Content-Type": "application/json", 
@@ -2310,6 +2174,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
 
       ws.onclose = () => {
         if (active) {
+          setPaperTradingAvailable(false);
           console.log("WebSocket disconnected. Reconnecting in 3s...");
           reconnectTimeout = setTimeout(connect, 3000);
         }
@@ -2333,7 +2198,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       botStatus, botNotification, clearNotification,
       botMaxLots, setBotMaxLots,
       botMaxPremium, setBotMaxPremium,
-      isMarketOpen,
+      paperTradingAvailable,
       activeBotTrade,
       syncPositionWithDb,
       strategyMode,

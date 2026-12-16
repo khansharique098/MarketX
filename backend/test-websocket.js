@@ -3,7 +3,7 @@ const WebSocket = require('ws');
 const ws = new WebSocket('ws://localhost:5001');
 
 ws.on('open', () => {
-    console.log("🟢 Connected to SecureTrade WebSocket Server");
+    console.log("🟢 Connected to MarketX WebSocket Server");
 });
 
 ws.on('message', (data) => {

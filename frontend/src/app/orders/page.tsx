@@ -1,4 +1,5 @@
 "use client";
+import { API_BASE } from "@/lib/backend";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { AlertCircle, FileText } from "lucide-react";
@@ -22,7 +23,7 @@ export default function OrdersPage() {
   const fetchTrades = async () => {
     if (!token) return;
     try {
-      const res = await fetch("https://securetrade-n3qh.onrender.com/api/trades", {
+      const res = await fetch(`${API_BASE}/api/trades`, {
         headers: { Authorization: `Bearer ${token}` }
       });
       if (res.ok) {

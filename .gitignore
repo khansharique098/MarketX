@@ -2,9 +2,30 @@ node_modules/
 .next/
 build/
 dist/
+
+# Environment variables
 *.env
+.env.*
+!.env.example
+!.env.local.example
+
+# Logs
 *.log
-backend/local_db.json
+
+# Local database and cached data
 local_db.json
-.gemini/
 backend/OpenAPIScripMaster.json
+backend/last_prices.json
+backend/option_quotes_cache.json
+
+# AI tools
+.gemini/
+
+# Backups
+*.bak
+*.backup
+backup/
+backups/
+
+# Internal verification report
+MarketX_Verification.md
